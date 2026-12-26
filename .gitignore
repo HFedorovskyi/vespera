@@ -1,0 +1,7 @@
+build/
+dist/
+*.deb
+*.o
+*.dylib
+*.log
+.DS_Store

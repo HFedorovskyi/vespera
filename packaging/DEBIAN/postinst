@@ -1,0 +1,15 @@
+#!/bin/sh
+set -e
+JBCTL="/var/jb/basebin/jbctl"
+if [ -x "$JBCTL" ] && command -v ldid >/dev/null 2>&1; then
+    for f in \
+        "/var/jb/usr/lib/TweakInject/Vespera.dylib" \
+        "/var/jb/Library/PreferenceBundles/VesperaPrefs.bundle/VesperaPrefs"; do
+        [ -f "$f" ] || continue
+        for h in $(ldid -h "$f" 2>&1 | sed -n 's/^CDHash=//p' | cut -c1-40); do
+            "$JBCTL" trustcache add "$h" >/dev/null 2>&1 || true
+        done
+    done
+fi
+killall -9 Preferences 2>/dev/null || true
+exit 0
