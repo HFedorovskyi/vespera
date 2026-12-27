@@ -19,8 +19,10 @@ static NSMutableOrderedSet<NSString *> *g_active_purchases = nil;
 static NSMutableDictionary<NSString *, NSNumber *> *g_product_subs = nil;
 static NSMutableDictionary<NSString *, NSString *> *g_product_txids = nil;
 static NSMutableDictionary<NSString *, NSString *> *g_adapty_access_levels = nil;
+static NSMutableDictionary<NSString *, NSArray<NSString *> *> *g_rc_entitlements_by_product = nil;
 static NSString *g_adapty_profile_id = nil;
 static NSString *g_adapty_customer_user_id = nil;
+static NSString *g_rc_app_user_id = nil;
 static uint64_t g_adapty_last_ts_ms = 0;
 
 static SecKeyRef g_priv_key = NULL;
@@ -166,8 +168,10 @@ static void save_persisted_state_locked(void) {
     root[@"product_subs"] = g_product_subs ?: @{};
     root[@"product_txids"] = g_product_txids ?: @{};
     root[@"adapty_access_levels"] = g_adapty_access_levels ?: @{};
+    root[@"rc_entitlements_by_product"] = g_rc_entitlements_by_product ?: @{};
     if (g_adapty_profile_id.length > 0) root[@"adapty_profile_id"] = g_adapty_profile_id;
     if (g_adapty_customer_user_id.length > 0) root[@"adapty_customer_user_id"] = g_adapty_customer_user_id;
+    if (g_rc_app_user_id.length > 0) root[@"rc_app_user_id"] = g_rc_app_user_id;
     NSData *plistData = [NSPropertyListSerialization dataWithPropertyList:root
                                                                  format:NSPropertyListBinaryFormat_v1_0
                                                                 options:0
@@ -188,6 +192,7 @@ static void ensure_persisted_loaded_locked(void) {
     if (!g_product_subs) g_product_subs = [NSMutableDictionary dictionary];
     if (!g_product_txids) g_product_txids = [NSMutableDictionary dictionary];
     if (!g_adapty_access_levels) g_adapty_access_levels = [NSMutableDictionary dictionary];
+    if (!g_rc_entitlements_by_product) g_rc_entitlements_by_product = [NSMutableDictionary dictionary];
 
     id act = root[@"active_purchases"];
     if ([act isKindOfClass:[NSArray class]]) {
@@ -230,6 +235,22 @@ static void ensure_persisted_loaded_locked(void) {
     }
     if ([root[@"adapty_customer_user_id"] isKindOfClass:[NSString class]] && ((NSString *)root[@"adapty_customer_user_id"]).length > 0) {
         g_adapty_customer_user_id = [root[@"adapty_customer_user_id"] copy];
+    }
+    id rcEnts = root[@"rc_entitlements_by_product"];
+    if ([rcEnts isKindOfClass:[NSDictionary class]]) {
+        [(NSDictionary *)rcEnts enumerateKeysAndObjectsUsingBlock:^(id k, id v, BOOL *stop) {
+            (void)stop;
+            if ([k isKindOfClass:[NSString class]] && [v isKindOfClass:[NSArray class]]) {
+                NSMutableArray<NSString *> *clean = [NSMutableArray array];
+                for (id e in (NSArray *)v) {
+                    if ([e isKindOfClass:[NSString class]] && ((NSString *)e).length > 0) [clean addObject:e];
+                }
+                if (clean.count > 0) g_rc_entitlements_by_product[k] = [clean copy];
+            }
+        }];
+    }
+    if ([root[@"rc_app_user_id"] isKindOfClass:[NSString class]] && ((NSString *)root[@"rc_app_user_id"]).length > 0) {
+        g_rc_app_user_id = [root[@"rc_app_user_id"] copy];
     }
 }
 
@@ -753,6 +774,7 @@ static void learn_adapty_products(NSData *data) {
     os_unfair_lock_lock(&g_rcpt_lock);
     ensure_persisted_loaded_locked();
     if (!g_adapty_access_levels) g_adapty_access_levels = [NSMutableDictionary dictionary];
+    if (!g_rc_entitlements_by_product) g_rc_entitlements_by_product = [NSMutableDictionary dictionary];
     BOOL changed = NO;
     for (id item in (NSArray *)arr) {
         if (![item isKindOfClass:[NSDictionary class]]) continue;
@@ -919,6 +941,332 @@ static NSData *build_adapty_profile_json(NSURLRequest *req, NSURL *url, NSData *
     return [NSJSONSerialization dataWithJSONObject:resp options:0 error:nil];
 }
 
+static BOOL is_rc_host(NSString *host) {
+    return host && [host containsString:@"revenuecat.com"];
+}
+
+static BOOL is_rc_mapping_url(NSURL *url) {
+    if (!url) return NO;
+    NSString *h = [[url host] lowercaseString] ?: @"";
+    NSString *p = [[url path] lowercaseString] ?: @"";
+    return is_rc_host(h) && [p containsString:@"/v1/product_entitlement_mapping"];
+}
+
+static BOOL is_rc_receipts_url(NSURL *url) {
+    if (!url) return NO;
+    NSString *h = [[url host] lowercaseString] ?: @"";
+    NSString *p = [[url path] lowercaseString] ?: @"";
+    return is_rc_host(h) && ([p isEqualToString:@"/v1/receipts"] || [p isEqualToString:@"/v1/receipts/"]);
+}
+
+static BOOL is_rc_subscriber_url(NSURL *url) {
+    if (!url) return NO;
+    NSString *h = [[url host] lowercaseString] ?: @"";
+    NSString *p = [[url path] lowercaseString] ?: @"";
+    if (!is_rc_host(h) || ![p hasPrefix:@"/v1/subscribers/"]) return NO;
+    NSArray<NSString *> *parts = [p pathComponents];
+    if (parts.count < 4 || ![parts[1] isEqualToString:@"v1"] || ![parts[2] isEqualToString:@"subscribers"]) return NO;
+    NSString *uid = parts[3];
+    if (uid.length == 0 || [uid isEqualToString:@"/"]) return NO;
+    return (parts.count == 4) || (parts.count == 5 && [parts[4] isEqualToString:@"/"]);
+}
+
+static NSString *extract_rc_uid_from_url(NSURL *url) {
+    if (!url) return nil;
+    NSString *h = [[url host] lowercaseString] ?: @"";
+    if (!is_rc_host(h)) return nil;
+    NSArray<NSString *> *parts = [[url path] pathComponents];
+    if (parts.count >= 4 && [parts[1] isEqualToString:@"v1"] && [parts[2] isEqualToString:@"subscribers"]) {
+        NSString *uid = parts[3];
+        if (uid.length > 0 && ![uid isEqualToString:@"identify"] && ![uid isEqualToString:@"/"]) {
+            return uid;
+        }
+    }
+    return nil;
+}
+
+static void record_rc_user_id_from_url(NSURL *url) {
+    NSString *uid = extract_rc_uid_from_url(url);
+    if (uid.length == 0) return;
+    os_unfair_lock_lock(&g_rcpt_lock);
+    ensure_persisted_loaded_locked();
+    if (![uid isEqualToString:g_rc_app_user_id]) {
+        g_rc_app_user_id = [uid copy];
+        if (g_active_purchases.count > 0) save_persisted_state_locked();
+    }
+    os_unfair_lock_unlock(&g_rcpt_lock);
+}
+
+static void merge_rc_mapping_dict_locked(NSDictionary *mapping, BOOL fromApi, BOOL *outChanged) {
+    if (![mapping isKindOfClass:[NSDictionary class]]) return;
+    if (!g_rc_entitlements_by_product) g_rc_entitlements_by_product = [NSMutableDictionary dictionary];
+    [mapping enumerateKeysAndObjectsUsingBlock:^(id key, id val, BOOL *stop) {
+        (void)stop;
+        if (![key isKindOfClass:[NSString class]] || ((NSString *)key).length == 0) return;
+        NSArray *rawEnts = nil;
+        if (fromApi && [val isKindOfClass:[NSDictionary class]]) {
+            rawEnts = ((NSDictionary *)val)[@"entitlements"];
+        } else if (!fromApi && [val isKindOfClass:[NSArray class]]) {
+            rawEnts = (NSArray *)val;
+        }
+        if (![rawEnts isKindOfClass:[NSArray class]]) return;
+        NSMutableArray<NSString *> *clean = [NSMutableArray array];
+        for (id e in rawEnts) {
+            if ([e isKindOfClass:[NSString class]] && ((NSString *)e).length > 0) {
+                [clean addObject:e];
+            }
+        }
+        if (clean.count > 0 && ![clean isEqualToArray:g_rc_entitlements_by_product[key]]) {
+            g_rc_entitlements_by_product[key] = [clean copy];
+            if (outChanged) *outChanged = YES;
+        }
+    }];
+}
+
+static void learn_rc_product_entitlement_mapping(NSData *data) {
+    if (!data || data.length == 0) return;
+    id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if (![obj isKindOfClass:[NSDictionary class]]) return;
+    NSDictionary *map = ((NSDictionary *)obj)[@"product_entitlement_mapping"];
+    if (![map isKindOfClass:[NSDictionary class]]) return;
+    os_unfair_lock_lock(&g_rcpt_lock);
+    ensure_persisted_loaded_locked();
+    BOOL changed = NO;
+    merge_rc_mapping_dict_locked(map, YES, &changed);
+    if (changed) {
+        save_persisted_state_locked();
+    }
+    os_unfair_lock_unlock(&g_rcpt_lock);
+}
+
+static void read_rc_cached_defaults_locked(void) {
+    NSUserDefaults *rcSuite = [[NSUserDefaults alloc] initWithSuiteName:@"com.revenuecat.user_defaults"];
+    NSUserDefaults *stdUd = [NSUserDefaults standardUserDefaults];
+    NSArray<NSUserDefaults *> *stores = rcSuite ? @[rcSuite, stdUd] : @[stdUd];
+    for (NSUserDefaults *ud in stores) {
+        id rawMap = [ud objectForKey:@"com.revenuecat.userdefaults.productEntitlementMapping"];
+        if ([rawMap isKindOfClass:[NSData class]]) {
+            id j = [NSJSONSerialization JSONObjectWithData:(NSData *)rawMap options:0 error:nil];
+            if ([j isKindOfClass:[NSDictionary class]]) {
+                NSDictionary *byProd = ((NSDictionary *)j)[@"entitlements_by_product"];
+                BOOL changed = NO;
+                merge_rc_mapping_dict_locked(byProd, NO, &changed);
+            }
+        }
+        if (g_rc_app_user_id.length == 0) {
+            NSString *u = [ud stringForKey:@"com.revenuecat.userdefaults.appUserID.new"];
+            if (u.length == 0) u = [ud stringForKey:@"com.revenuecat.userdefaults.appUserID"];
+            if (u.length > 0) g_rc_app_user_id = [u copy];
+        }
+    }
+}
+
+static NSDictionary *decode_jws_payload_dict(NSString *jws) {
+    if (![jws isKindOfClass:[NSString class]] || jws.length == 0) return nil;
+    NSArray<NSString *> *parts = [jws componentsSeparatedByString:@"."];
+    if (parts.count < 2) return nil;
+    NSMutableString *b64 = [parts[1] mutableCopy];
+    [b64 replaceOccurrencesOfString:@"-" withString:@"+" options:0 range:NSMakeRange(0, b64.length)];
+    [b64 replaceOccurrencesOfString:@"_" withString:@"/" options:0 range:NSMakeRange(0, b64.length)];
+    while ((b64.length % 4U) != 0U) {
+        [b64 appendString:@"="];
+    }
+    NSData *payloadData = [[NSData alloc] initWithBase64EncodedString:b64 options:0];
+    if (payloadData.length == 0) return nil;
+    id obj = [NSJSONSerialization JSONObjectWithData:payloadData options:0 error:nil];
+    return [obj isKindOfClass:[NSDictionary class]] ? (NSDictionary *)obj : nil;
+}
+
+static NSData *build_rc_customer_info_json(NSURLRequest *req, NSURL *url, NSData *body) {
+    (void)req;
+    record_rc_user_id_from_url(url);
+
+    NSString *reqPid = nil;
+    NSString *reqOrigTx = nil;
+    NSString *reqUserId = extract_rc_uid_from_url(url);
+    BOOL reqSubHint = NO;
+    BOOL reqHasSubHint = NO;
+
+    if (body.length > 0) {
+        id j = [NSJSONSerialization JSONObjectWithData:body options:0 error:nil];
+        if ([j isKindOfClass:[NSDictionary class]]) {
+            NSDictionary *d = (NSDictionary *)j;
+            if ([d[@"app_user_id"] isKindOfClass:[NSString class]] && ((NSString *)d[@"app_user_id"]).length > 0) {
+                reqUserId = d[@"app_user_id"];
+            }
+            if ([d[@"product_id"] isKindOfClass:[NSString class]] && ((NSString *)d[@"product_id"]).length > 0) {
+                reqPid = d[@"product_id"];
+            } else if ([d[@"productId"] isKindOfClass:[NSString class]] && ((NSString *)d[@"productId"]).length > 0) {
+                reqPid = d[@"productId"];
+            }
+            if ([d[@"normal_duration"] isKindOfClass:[NSString class]] ||
+                [d[@"trial_duration"] isKindOfClass:[NSString class]]) {
+                reqSubHint = YES;
+                reqHasSubHint = YES;
+            }
+            if ([d[@"fetch_token"] isKindOfClass:[NSString class]]) {
+                NSDictionary *jws = decode_jws_payload_dict(d[@"fetch_token"]);
+                if (jws) {
+                    if (reqPid.length == 0 && [jws[@"productId"] isKindOfClass:[NSString class]]) {
+                        reqPid = jws[@"productId"];
+                    }
+                    if ([jws[@"originalTransactionId"] isKindOfClass:[NSString class]]) {
+                        reqOrigTx = jws[@"originalTransactionId"];
+                    } else if ([jws[@"transactionId"] isKindOfClass:[NSString class]]) {
+                        reqOrigTx = jws[@"transactionId"];
+                    }
+                    if (!reqHasSubHint && [jws[@"type"] isKindOfClass:[NSString class]]) {
+                        NSString *tp = [(NSString *)jws[@"type"] lowercaseString];
+                        reqSubHint = [tp containsString:@"subscription"];
+                        reqHasSubHint = YES;
+                    }
+                }
+            }
+        }
+    }
+
+    if (reqPid.length > 0) {
+        BOOL isSub = reqHasSubHint ? reqSubHint : sn_receipt_is_subscription(reqPid);
+        sn_receipt_mark_active_purchase(reqPid, isSub, reqOrigTx);
+    }
+
+    os_unfair_lock_lock(&g_rcpt_lock);
+    ensure_persisted_loaded_locked();
+    read_rc_cached_defaults_locked();
+    if (reqUserId.length > 0) {
+        g_rc_app_user_id = [reqUserId copy];
+    }
+    NSString *appUserId = g_rc_app_user_id.length > 0
+        ? g_rc_app_user_id
+        : [NSString stringWithFormat:@"$RCAnonymousID:%@", [[[[NSUUID UUID] UUIDString] lowercaseString] stringByReplacingOccurrencesOfString:@"-" withString:@""]];
+
+    NSMutableArray<NSString *> *prods = [active_or_known_products_locked(nil) mutableCopy];
+    if (prods.count == 0 && g_rc_entitlements_by_product.count > 0) {
+        NSString *firstMapped = nil;
+        for (NSString *k in g_rc_entitlements_by_product) {
+            if (g_rc_entitlements_by_product[k].count > 0) {
+                firstMapped = k;
+                break;
+            }
+        }
+        if (firstMapped) [prods addObject:firstMapped];
+    }
+    if (prods.count == 0) [prods addObject:@"pro"];
+
+    NSDate *now = [NSDate date];
+    NSDate *exp = [now dateByAddingTimeInterval:365.0 * 24.0 * 3600.0];
+    NSString *nowIso = rfc3339_from_date(now);
+    NSString *expIso = rfc3339_from_date(exp);
+    uint64_t nowMs = (uint64_t)([now timeIntervalSince1970] * 1000.0);
+
+    NSMutableDictionary *entitlements = [NSMutableDictionary dictionary];
+    NSMutableDictionary *subscriptions = [NSMutableDictionary dictionary];
+    NSMutableDictionary *nonSubscriptions = [NSMutableDictionary dictionary];
+
+    for (NSString *pid in prods) {
+        NSString *tx = txid_for_product_locked(pid);
+        BOOL isSub = is_subscription_locked(pid);
+        NSArray<NSString *> *entIds = g_rc_entitlements_by_product[pid];
+        if (entIds.count == 0) {
+            entIds = @[@"full_access", @"pro", @"premium"];
+        }
+        for (NSString *entId in entIds) {
+            NSMutableDictionary *entObj = [@{
+                @"grace_period_expires_date": [NSNull null],
+                @"product_identifier": pid,
+                @"purchase_date": nowIso,
+            } mutableCopy];
+            entObj[@"expires_date"] = isSub ? expIso : [NSNull null];
+            entitlements[entId] = entObj;
+        }
+        if (isSub) {
+            subscriptions[pid] = @{
+                @"auto_resume_date": [NSNull null],
+                @"billing_issues_detected_at": [NSNull null],
+                @"expires_date": expIso,
+                @"grace_period_expires_date": [NSNull null],
+                @"is_sandbox": @NO,
+                @"original_purchase_date": nowIso,
+                @"ownership_type": @"PURCHASED",
+                @"period_type": @"normal",
+                @"purchase_date": nowIso,
+                @"refunded_at": [NSNull null],
+                @"store": @"app_store",
+                @"store_transaction_id": tx,
+                @"unsubscribe_detected_at": [NSNull null],
+            };
+        } else {
+            NSString *shortId = tx.length > 10 ? [tx substringToIndex:10] : tx;
+            nonSubscriptions[pid] = @[@{
+                @"id": shortId,
+                @"is_sandbox": @NO,
+                @"original_purchase_date": nowIso,
+                @"purchase_date": nowIso,
+                @"store": @"app_store",
+                @"store_transaction_id": tx,
+            }];
+        }
+    }
+    os_unfair_lock_unlock(&g_rcpt_lock);
+
+    NSBundle *mb = [NSBundle mainBundle];
+    NSString *appVer = [mb objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"1";
+    NSDictionary *resp = @{
+        @"request_date": nowIso,
+        @"request_date_ms": @(nowMs),
+        @"subscriber": @{
+            @"entitlements": entitlements,
+            @"first_seen": nowIso,
+            @"last_seen": nowIso,
+            @"management_url": [NSNull null],
+            @"non_subscriptions": nonSubscriptions,
+            @"original_app_user_id": appUserId,
+            @"original_application_version": appVer,
+            @"original_purchase_date": nowIso,
+            @"other_purchases": @{},
+            @"subscriptions": subscriptions,
+        },
+    };
+    return [NSJSONSerialization dataWithJSONObject:resp options:0 error:nil];
+}
+
+static BOOL should_intercept_rc_request(NSURLRequest *req, NSURL *url, NSData *explicitBody) {
+    if (!url) return NO;
+    os_unfair_lock_lock(&g_rcpt_lock);
+    ensure_persisted_loaded_locked();
+    BOOL active = (g_active_purchases && g_active_purchases.count > 0);
+    os_unfair_lock_unlock(&g_rcpt_lock);
+
+    if (is_rc_subscriber_url(url)) {
+        return active;
+    }
+    if (!is_rc_receipts_url(url)) {
+        return NO;
+    }
+    if (active) {
+        return YES;
+    }
+    NSData *b = explicitBody ?: req.HTTPBody;
+    if (b.length == 0) {
+        return NO;
+    }
+    id j = [NSJSONSerialization JSONObjectWithData:b options:0 error:nil];
+    if (![j isKindOfClass:[NSDictionary class]]) {
+        return NO;
+    }
+    NSDictionary *d = (NSDictionary *)j;
+    BOOL hasPid = ([d[@"product_id"] isKindOfClass:[NSString class]] && ((NSString *)d[@"product_id"]).length > 0) ||
+                  ([d[@"productId"] isKindOfClass:[NSString class]] && ((NSString *)d[@"productId"]).length > 0);
+    BOOL hasFetchToken = ([d[@"fetch_token"] isKindOfClass:[NSString class]] && ((NSString *)d[@"fetch_token"]).length > 0);
+    BOOL isRestore = ([d[@"is_restore"] respondsToSelector:@selector(boolValue)] && [d[@"is_restore"] boolValue]) ||
+                     ([d[@"initiation_source"] isKindOfClass:[NSString class]] &&
+                      [[(NSString *)d[@"initiation_source"] lowercaseString] isEqualToString:@"restore"]);
+    if (hasPid || hasFetchToken) {
+        return YES;
+    }
+    return !isRestore && ([d[@"receipt_data"] isKindOfClass:[NSString class]] && ((NSString *)d[@"receipt_data"]).length > 0);
+}
+
 static BOOL should_intercept_adapty_url(NSURL *url) {
     if (!url) return NO;
     if (is_adapty_validate_url(url)) return YES;
@@ -975,6 +1323,24 @@ static NSData *build_intercepted_response(NSURLRequest *origReq,
             for (int chunk = 0; rem > 0 && chunk < 8; chunk++) {
                 size_t take = rem > 380U ? 380U : rem;
                 sn_logf("ADAPTY", "json[%d]=%.*s", chunk, (int)take, jb + off);
+                off += take;
+                rem -= take;
+            }
+        }
+    } else if (is_rc_receipts_url(origUrl) || is_rc_subscriber_url(origUrl)) {
+        json = build_rc_customer_info_json(origReq, origUrl, body);
+        hdrs[@"Content-Type"] = @"application/json; charset=utf-8";
+        hdrs[@"X-RevenueCat-Request-Time"] = [NSString stringWithFormat:@"%llu",
+                                              (unsigned long long)([[NSDate date] timeIntervalSince1970] * 1000.0)];
+        sn_logf("RC", "Serving synthetic CustomerInfo (%lu bytes) for %s",
+                (unsigned long)json.length, [origUrl.absoluteString UTF8String]);
+        if (sn_config_get()->debug_log && json.length > 0) {
+            const char *jb = (const char *)json.bytes;
+            size_t rem = json.length;
+            size_t off = 0;
+            for (int chunk = 0; rem > 0 && chunk < 8; chunk++) {
+                size_t take = rem > 380U ? 380U : rem;
+                sn_logf("RC", "json[%d]=%.*s", chunk, (int)take, jb + off);
                 off += take;
                 rem -= take;
             }
@@ -1208,7 +1574,8 @@ static BOOL is_interesting_iap_url(NSURL *url) {
     NSString *s = [[url absoluteString] lowercaseString] ?: @"";
     return [s containsString:@"adapty"] || [s containsString:@"revenuecat"] ||
            [s containsString:@"qonversion"] || [s containsString:@"superwall"] ||
-           [s containsString:@"mobilejump"] || [s containsString:@"freevpn"] ||
+           [s containsString:@"billing"] || [s containsString:@"validate-restore"] ||
+           [s containsString:@"account-snapshot"] || [s containsString:@"receipt-ownership"] ||
            [s containsString:@"verify"] || [s containsString:@"purchase"] ||
            [s containsString:@"receipt"] || [s containsString:@"subscription"] ||
            [s containsString:@"entitlement"];
@@ -1236,6 +1603,7 @@ static id hook_dataTaskWithRequest_ch(id self, SEL _cmd, NSURLRequest *req,
     if (is_adapty_profile_url(req.URL)) {
         record_adapty_profile_id_from_url(req.URL, req);
     }
+    record_rc_user_id_from_url(req.URL);
     if (sn_config_get()->receipts_enabled && is_verify_receipt_url(req.URL) && completionHandler) {
         sn_logf("VERIFY", "Intercepted dataTask verifyReceipt: %s", [req.URL.absoluteString UTF8String]);
         return make_intercepted_task((NSURLSession *)self, req, req.URL, req.HTTPBody, completionHandler);
@@ -1244,14 +1612,22 @@ static id hook_dataTaskWithRequest_ch(id self, SEL _cmd, NSURLRequest *req,
         log_net_req("adapty_intercept", req, nil);
         return make_intercepted_task((NSURLSession *)self, req, req.URL, req.HTTPBody, completionHandler);
     }
-    if (is_interesting_iap_url(req.URL) || is_adapty_products_url(req.URL)) {
+    if (sn_config_get()->receipts_enabled && should_intercept_rc_request(req, req.URL, nil) && completionHandler) {
+        log_net_req("rc_intercept", req, nil);
+        return make_intercepted_task((NSURLSession *)self, req, req.URL, req.HTTPBody, completionHandler);
+    }
+    if (is_interesting_iap_url(req.URL) || is_adapty_products_url(req.URL) || is_rc_mapping_url(req.URL)) {
         log_net_req("dataTask_ch", req, nil);
         if (completionHandler) {
             NSURL *u = req.URL;
             BOOL isProdList = is_adapty_products_url(u);
+            BOOL isRcMap = is_rc_mapping_url(u);
             void (^wrapped)(NSData *, NSURLResponse *, NSError *) = ^(NSData *data, NSURLResponse *resp, NSError *err) {
                 if (isProdList && !err && data.length > 0) {
                     learn_adapty_products(data);
+                }
+                if (isRcMap && !err && data.length > 0) {
+                    learn_rc_product_entitlement_mapping(data);
                 }
                 if (sn_config_get()->debug_log) {
                     NSInteger st = [resp isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)resp).statusCode : -1;
@@ -1325,9 +1701,10 @@ static NSData *hook_nsurlconn_sync(id self, SEL _cmd, NSURLRequest *req, NSURLRe
     return orig_nsurlconn_sync ? orig_nsurlconn_sync(self, _cmd, req, resp, err) : nil;
 }
 
-static BOOL should_protocol_intercept_url(NSURL *url) {
+static BOOL should_protocol_intercept_req(NSURLRequest *req) {
+    NSURL *url = req.URL;
     if (!url || !sn_config_get()->receipts_enabled) return NO;
-    return is_verify_receipt_url(url) || should_intercept_adapty_url(url);
+    return is_verify_receipt_url(url) || should_intercept_adapty_url(url) || should_intercept_rc_request(req, url, nil);
 }
 
 @interface VSPURLProtocol : NSURLProtocol
@@ -1339,13 +1716,13 @@ static BOOL should_protocol_intercept_url(NSURL *url) {
     NSURLRequest *req = task.currentRequest ?: task.originalRequest;
     if (!req) return NO;
     if ([NSURLProtocol propertyForKey:@"VSPHandled" inRequest:req]) return NO;
-    return should_protocol_intercept_url(req.URL);
+    return should_protocol_intercept_req(req);
 }
 
 + (BOOL)canInitWithRequest:(NSURLRequest *)request {
     if (!request) return NO;
     if ([NSURLProtocol propertyForKey:@"VSPHandled" inRequest:request]) return NO;
-    return should_protocol_intercept_url(request.URL);
+    return should_protocol_intercept_req(request);
 }
 
 + (NSURLRequest *)canonicalRequestForRequest:(NSURLRequest *)request {
@@ -1426,6 +1803,7 @@ static id hook_local_dataTaskWithRequest(id self, SEL _cmd, NSURLRequest *req) {
     if (is_adapty_profile_url(req.URL)) {
         record_adapty_profile_id_from_url(req.URL, req);
     }
+    record_rc_user_id_from_url(req.URL);
     if (is_interesting_iap_url(req.URL)) {
         log_net_req("local_dataTask", req, nil);
     }
