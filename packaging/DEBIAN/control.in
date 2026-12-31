@@ -2,10 +2,12 @@ Package: me.fedorovskyi.vespera
 Name: Vespera
 Version: @VERSION@
 Architecture: iphoneos-arm64
-Description: Clean rootless StoreKit 1/2 & PKCS#7 receipt bypass tweak
-Maintainer: Fedorovskyi
-Author: Fedorovskyi
+Description: Rootless StoreKit 1/2, local PKCS#7 receipt, and client purchase-SDK simulation tweak (iOS 15-18).
+Maintainer: HRYHORII FEDOROVSKYI <h.fedorovskyi@outlook.com>
+Author: HRYHORII FEDOROVSKYI
 Section: Tweaks
 Depends: firmware (>= 15.0), ellekit
+Recommends: preferenceloader
 Conflicts: me.fedorovskyi.satellanext
 Replaces: me.fedorovskyi.satellanext
+Icon: https://hfedorovskyi.github.io/vespera/CydiaIcon.png

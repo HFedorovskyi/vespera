@@ -1167,10 +1167,13 @@ static NSData *build_rc_customer_info_json(NSURLRequest *req, NSURL *url, NSData
         NSString *tx = txid_for_product_locked(pid);
         BOOL isSub = is_subscription_locked(pid);
         NSArray<NSString *> *entIds = g_rc_entitlements_by_product[pid];
-        if (entIds.count == 0) {
+        BOOL usingFallback = NO;
+        if (entIds.count == 0 && g_rc_entitlements_by_product.count == 0) {
             entIds = @[@"full_access", @"pro", @"premium"];
+            usingFallback = YES;
         }
         for (NSString *entId in entIds) {
+            if (usingFallback && entitlements[entId]) continue;
             NSMutableDictionary *entObj = [@{
                 @"grace_period_expires_date": [NSNull null],
                 @"product_identifier": pid,
@@ -1571,28 +1574,70 @@ static id make_intercepted_task(NSURLSession *session, NSURLRequest *origReq, NS
 
 static BOOL is_interesting_iap_url(NSURL *url) {
     if (!url || !sn_config_get()->debug_log) return NO;
+    NSString *h = [[url host] lowercaseString] ?: @"";
+    NSString *p = [[url path] lowercaseString] ?: @"";
     NSString *s = [[url absoluteString] lowercaseString] ?: @"";
-    return [s containsString:@"adapty"] || [s containsString:@"revenuecat"] ||
-           [s containsString:@"qonversion"] || [s containsString:@"superwall"] ||
-           [s containsString:@"billing"] || [s containsString:@"validate-restore"] ||
-           [s containsString:@"account-snapshot"] || [s containsString:@"receipt-ownership"] ||
-           [s containsString:@"verify"] || [s containsString:@"purchase"] ||
-           [s containsString:@"receipt"] || [s containsString:@"subscription"] ||
-           [s containsString:@"entitlement"];
+    if ([s containsString:@"adapty"] || [s containsString:@"revenuecat"] ||
+        [s containsString:@"qonversion"] || [s containsString:@"superwall"] ||
+        [s containsString:@"billing"] || [s containsString:@"validate-restore"] ||
+        [s containsString:@"account-snapshot"] || [s containsString:@"receipt-ownership"] ||
+        [s containsString:@"verify"] || [s containsString:@"purchase"] ||
+        [s containsString:@"receipt"] || [s containsString:@"subscription"] ||
+        [s containsString:@"entitlement"] || [s containsString:@"balance"] ||
+        [s containsString:@"credit"] || [s containsString:@"virtual_currenc"] ||
+        [s containsString:@"wallet"] || [s containsString:@"quota"]) {
+        return YES;
+    }
+    if (![url.scheme.lowercaseString hasPrefix:@"http"]) return NO;
+    if ([h containsString:@"apple.com"] || [h containsString:@"mzstatic.com"] ||
+        [h containsString:@"icloud.com"] || [h containsString:@"google"] ||
+        [h containsString:@"gstatic.com"] || [h containsString:@"firebase"] ||
+        [h containsString:@"crashlytics"] || [h containsString:@"appsflyer"] ||
+        [h containsString:@"amplitude"] || [h containsString:@"app-analytics"] ||
+        [h containsString:@"app-ads"] || [h containsString:@"pawwalls.com"] ||
+        [h containsString:@"branch.io"] || [h containsString:@"adjust.com"] ||
+        [h containsString:@"sentry.io"] || [h containsString:@"mixpanel.com"]) {
+        return NO;
+    }
+    if ([p hasSuffix:@".png"] || [p hasSuffix:@".jpg"] || [p hasSuffix:@".jpeg"] ||
+        [p hasSuffix:@".webp"] || [p hasSuffix:@".heic"] || [p hasSuffix:@".mp4"] ||
+        [p hasSuffix:@".mov"] || [p hasSuffix:@".gif"] || [p hasSuffix:@".svg"] ||
+        [p hasSuffix:@".ttf"] || [p hasSuffix:@".otf"] || [p hasSuffix:@".css"] ||
+        [p hasSuffix:@".js"] || [p hasSuffix:@".woff2"]) {
+        return NO;
+    }
+    return h.length > 0;
 }
 
 static void log_net_req(const char *tag, NSURLRequest *req, NSData *body) {
     if (!req || !is_interesting_iap_url(req.URL)) return;
     NSData *b = body ?: req.HTTPBody;
-    char preview[257];
+    char preview[1201];
     preview[0] = '\0';
     if (b.length > 0) {
-        size_t n = b.length < 256 ? b.length : 256;
+        size_t n = b.length < 1200 ? b.length : 1200;
         const uint8_t *p = (const uint8_t *)b.bytes;
         for (size_t i = 0; i < n; i++) {
             preview[i] = (p[i] >= 0x20 && p[i] < 0x7f) ? (char)p[i] : '.';
         }
         preview[n] = '\0';
+    }
+    NSDictionary<NSString *, NSString *> *hdrs = req.allHTTPHeaderFields;
+    if (hdrs.count > 0 && sn_config_get()->debug_log) {
+        NSMutableString *hs = [NSMutableString string];
+        for (NSString *k in hdrs) {
+            NSString *kl = [k lowercaseString];
+            if ([kl hasPrefix:@"x-"] || [kl isEqualToString:@"user-agent"] ||
+                [kl isEqualToString:@"authorization"] || [kl isEqualToString:@"content-type"]) {
+                if (hs.length > 0) [hs appendString:@", "];
+                [hs appendFormat:@"%@=%@", k, hdrs[k]];
+            }
+        }
+        if (hs.length > 0) {
+            sn_logf("NET", "%s %s %s hdrs=[%s] body(%lu)=%s", tag, [req.HTTPMethod ?: @"GET" UTF8String],
+                    [req.URL.absoluteString UTF8String], [hs UTF8String], (unsigned long)b.length, preview);
+            return;
+        }
     }
     sn_logf("NET", "%s %s %s body(%lu)=%s", tag, [req.HTTPMethod ?: @"GET" UTF8String],
             [req.URL.absoluteString UTF8String], (unsigned long)b.length, preview);
@@ -1793,9 +1838,116 @@ static id hook_sessionWithConfig(id self, SEL _cmd, NSURLSessionConfiguration *c
     return orig_sessionWithConfig ? orig_sessionWithConfig(self, _cmd, cfg) : nil;
 }
 
+static char kSnDelDataKey;
+typedef struct {
+    Class cls;
+    IMP orig_recv;
+    IMP orig_comp;
+} vsp_del_rec_t;
+static vsp_del_rec_t g_del_recs[16];
+static size_t g_del_rec_cnt = 0;
+
+static IMP find_orig_del_imp(id self, bool is_comp) {
+    Class c = object_getClass(self);
+    os_unfair_lock_lock(&g_rcpt_lock);
+    IMP res = NULL;
+    while (c && !res) {
+        for (size_t i = 0; i < g_del_rec_cnt; i++) {
+            if (g_del_recs[i].cls == c) {
+                res = is_comp ? g_del_recs[i].orig_comp : g_del_recs[i].orig_recv;
+                break;
+            }
+        }
+        c = class_getSuperclass(c);
+    }
+    os_unfair_lock_unlock(&g_rcpt_lock);
+    return res;
+}
+
+static void hook_del_didReceiveData(id self, SEL _cmd, NSURLSession *session,
+                                    NSURLSessionDataTask *task, NSData *data) {
+    if (sn_config_get()->debug_log && task && data.length > 0) {
+        NSURL *u = task.originalRequest.URL ?: task.currentRequest.URL;
+        if (is_interesting_iap_url(u)) {
+            NSMutableData *buf = objc_getAssociatedObject(task, &kSnDelDataKey);
+            if (!buf) {
+                buf = [NSMutableData data];
+                objc_setAssociatedObject(task, &kSnDelDataKey, buf, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            if (buf.length < 4096) {
+                [buf appendData:data];
+            }
+        }
+    }
+    IMP orig = find_orig_del_imp(self, false);
+    if (orig) ((void (*)(id, SEL, NSURLSession *, NSURLSessionDataTask *, NSData *))orig)(self, _cmd, session, task, data);
+}
+
+static void hook_del_didComplete(id self, SEL _cmd, NSURLSession *session,
+                                 NSURLSessionTask *task, NSError *err) {
+    if (sn_config_get()->debug_log && task) {
+        NSURL *u = task.originalRequest.URL ?: task.currentRequest.URL;
+        if (is_interesting_iap_url(u)) {
+            NSMutableData *buf = objc_getAssociatedObject(task, &kSnDelDataKey);
+            NSURLResponse *resp = task.response;
+            NSInteger st = [resp isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)resp).statusCode : -1;
+            char rp[1025];
+            rp[0] = '\0';
+            if (buf.length > 0) {
+                size_t n = buf.length < 1024 ? buf.length : 1024;
+                const uint8_t *p = (const uint8_t *)buf.bytes;
+                for (size_t i = 0; i < n; i++) rp[i] = (p[i] >= 0x20 && p[i] < 0x7f) ? (char)p[i] : '.';
+                rp[n] = '\0';
+            }
+            sn_logf("NET", "del_resp status=%ld err=%s url=%s data(%lu)=%s", (long)st,
+                    err ? [[err localizedDescription] UTF8String] : "nil",
+                    [u.absoluteString UTF8String], (unsigned long)buf.length, rp);
+            objc_setAssociatedObject(task, &kSnDelDataKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+    IMP orig = find_orig_del_imp(self, true);
+    if (orig) ((void (*)(id, SEL, NSURLSession *, NSURLSessionTask *, NSError *))orig)(self, _cmd, session, task, err);
+}
+
+static void install_delegate_debug_hooks(id delegate) {
+    if (!delegate || !sn_config_get()->debug_log) return;
+    Class cls = object_getClass(delegate);
+    if (!cls) return;
+    os_unfair_lock_lock(&g_rcpt_lock);
+    for (size_t i = 0; i < g_del_rec_cnt; i++) {
+        if (g_del_recs[i].cls == cls) {
+            os_unfair_lock_unlock(&g_rcpt_lock);
+            return;
+        }
+    }
+    if (g_del_rec_cnt >= sizeof(g_del_recs) / sizeof(g_del_recs[0])) {
+        os_unfair_lock_unlock(&g_rcpt_lock);
+        return;
+    }
+    size_t idx = g_del_rec_cnt++;
+    g_del_recs[idx].cls = cls;
+    g_del_recs[idx].orig_recv = NULL;
+    g_del_recs[idx].orig_comp = NULL;
+    os_unfair_lock_unlock(&g_rcpt_lock);
+
+    IMP origR = NULL;
+    if (class_getInstanceMethod(cls, @selector(URLSession:dataTask:didReceiveData:))) {
+        sn_swizzle_instance(cls, @selector(URLSession:dataTask:didReceiveData:),
+                            (IMP)hook_del_didReceiveData, &origR);
+        g_del_recs[idx].orig_recv = origR;
+    }
+    IMP origC = NULL;
+    if (class_getInstanceMethod(cls, @selector(URLSession:task:didCompleteWithError:))) {
+        sn_swizzle_instance(cls, @selector(URLSession:task:didCompleteWithError:),
+                            (IMP)hook_del_didComplete, &origC);
+        g_del_recs[idx].orig_comp = origC;
+    }
+}
+
 static id hook_sessionWithConfig_del_q(id self, SEL _cmd, NSURLSessionConfiguration *cfg,
                                         id delegate, NSOperationQueue *queue) {
     if (cfg) cfg.protocolClasses = prepend_vsp_protocol(cfg.protocolClasses);
+    install_delegate_debug_hooks(delegate);
     return orig_sessionWithConfig_del_q ? orig_sessionWithConfig_del_q(self, _cmd, cfg, delegate, queue) : nil;
 }
 

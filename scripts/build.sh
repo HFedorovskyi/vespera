@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
-VERSION=${1:-1.0.0}
+VERSION=${1:-1.0.26}
 UNAME_S=$(uname -s)
 if [ "$UNAME_S" = "Darwin" ]; then
     if uname -m | grep -q '^iP'; then
@@ -60,6 +60,7 @@ build_prefs() {
         prefs/VesperaPrefs.m
     "$IOS_LDID" -S build/VesperaPrefs.bundle/VesperaPrefs
     cp prefs/Info.plist build/VesperaPrefs.bundle/Info.plist
+    cp prefs/Resources/icon*.png build/VesperaPrefs.bundle/
     ls -lh build/VesperaPrefs.bundle/VesperaPrefs
 }
 
@@ -72,7 +73,8 @@ build_deb() {
     mkdir -p "$STAGE/DEBIAN" \
              "$STAGE/var/jb/usr/lib/TweakInject" \
              "$STAGE/var/jb/Library/PreferenceBundles/VesperaPrefs.bundle" \
-             "$STAGE/var/jb/Library/PreferenceLoader/Preferences"
+             "$STAGE/var/jb/Library/PreferenceLoader/Preferences" \
+             "$STAGE/var/jb/usr/share/doc/me.fedorovskyi.vespera"
 
     sed "s/@VERSION@/$VERSION/g" packaging/DEBIAN/control.in > "$STAGE/DEBIAN/control"
     chmod 644 "$STAGE/DEBIAN/control"
@@ -88,9 +90,14 @@ build_deb() {
 
     cp -R build/VesperaPrefs.bundle/* "$STAGE/var/jb/Library/PreferenceBundles/VesperaPrefs.bundle/"
     chmod 755 "$STAGE/var/jb/Library/PreferenceBundles/VesperaPrefs.bundle/VesperaPrefs"
-    chmod 644 "$STAGE/var/jb/Library/PreferenceBundles/VesperaPrefs.bundle/Info.plist"
+    chmod 644 "$STAGE/var/jb/Library/PreferenceBundles/VesperaPrefs.bundle/Info.plist" \
+              "$STAGE/var/jb/Library/PreferenceBundles/VesperaPrefs.bundle/"icon*.png
     cp prefs/VesperaPrefs.plist "$STAGE/var/jb/Library/PreferenceLoader/Preferences/VesperaPrefs.plist"
     chmod 644 "$STAGE/var/jb/Library/PreferenceLoader/Preferences/VesperaPrefs.plist"
+    if [ -f LICENSE ]; then
+        cp LICENSE "$STAGE/var/jb/usr/share/doc/me.fedorovskyi.vespera/copyright"
+        chmod 644 "$STAGE/var/jb/usr/share/doc/me.fedorovskyi.vespera/copyright"
+    fi
 
     OUT="dist/me.fedorovskyi.vespera_${VERSION}_iphoneos-arm64.deb"
     dpkg-deb -Zxz -b "$STAGE" "$OUT"

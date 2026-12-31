@@ -1,0 +1,30 @@
+name: ci
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit-and-lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Run ASN.1 & PKCS#7 unit tests
+        run: bash scripts/build.sh 1.0.26 test
+
+      - name: Check packaging scripts syntax
+        run: |
+          sh -n packaging/DEBIAN/postinst
+          bash -n scripts/build.sh
+          bash -n scripts/gen_apt_repo.sh
+          grep -q 'Version: @VERSION@' packaging/DEBIAN/control.in
