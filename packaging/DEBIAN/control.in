@@ -10,4 +10,4 @@ Depends: firmware (>= 15.0), ellekit
 Recommends: preferenceloader
 Conflicts: me.fedorovskyi.satellanext
 Replaces: me.fedorovskyi.satellanext
-Icon: https://hfedorovskyi.github.io/vespera/CydiaIcon.png
+Icon: https://hfedorovskyi.github.io/antumbra/VesperaIcon.png

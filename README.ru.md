@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://hfedorovskyi.github.io/vespera/">Репозиторий Sileo / Zebra</a> &nbsp;·&nbsp;
+  <a href="https://hfedorovskyi.github.io/antumbra/">Репозиторий Sileo / Zebra</a> &nbsp;·&nbsp;
   <a href="https://github.com/HFedorovskyi/vespera/releases">Релизы</a> &nbsp;·&nbsp;
   <a href="https://github.com/HFedorovskyi/vespera/issues">Issues</a> &nbsp;·&nbsp;
   <a href="LICENSE">Лицензия</a>
