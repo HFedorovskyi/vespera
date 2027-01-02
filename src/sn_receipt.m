@@ -25,6 +25,21 @@ static NSString *g_adapty_customer_user_id = nil;
 static NSString *g_rc_app_user_id = nil;
 static uint64_t g_adapty_last_ts_ms = 0;
 
+static NSString *g_apphud_user_id = nil;
+static NSString *g_apphud_internal_id = nil;
+static NSMutableDictionary<NSString *, NSString *> *g_apphud_group_by_product = nil;
+static NSArray *g_apphud_cached_paywalls = nil;
+static NSArray *g_apphud_cached_placements = nil;
+static NSDictionary *g_apphud_cached_currency = nil;
+
+static NSString *g_qonv_uid = nil;
+static NSMutableDictionary<NSString *, NSString *> *g_qonv_store_to_qid = nil;
+static NSMutableDictionary<NSString *, NSArray<NSString *> *> *g_qonv_qid_to_entitlements = nil;
+static NSArray *g_qonv_cached_products = nil;
+static NSArray *g_qonv_cached_user_products = nil;
+static NSArray *g_qonv_cached_offerings = nil;
+static NSDictionary *g_qonv_cached_products_permissions = nil;
+
 static SecKeyRef g_priv_key = NULL;
 static SecKeyRef g_pub_key = NULL;
 static NSData *g_cert_der = nil;
@@ -169,9 +184,15 @@ static void save_persisted_state_locked(void) {
     root[@"product_txids"] = g_product_txids ?: @{};
     root[@"adapty_access_levels"] = g_adapty_access_levels ?: @{};
     root[@"rc_entitlements_by_product"] = g_rc_entitlements_by_product ?: @{};
+    root[@"apphud_group_by_product"] = g_apphud_group_by_product ?: @{};
+    root[@"qonv_store_to_qid"] = g_qonv_store_to_qid ?: @{};
+    root[@"qonv_qid_to_entitlements"] = g_qonv_qid_to_entitlements ?: @{};
     if (g_adapty_profile_id.length > 0) root[@"adapty_profile_id"] = g_adapty_profile_id;
     if (g_adapty_customer_user_id.length > 0) root[@"adapty_customer_user_id"] = g_adapty_customer_user_id;
     if (g_rc_app_user_id.length > 0) root[@"rc_app_user_id"] = g_rc_app_user_id;
+    if (g_apphud_user_id.length > 0) root[@"apphud_user_id"] = g_apphud_user_id;
+    if (g_apphud_internal_id.length > 0) root[@"apphud_internal_id"] = g_apphud_internal_id;
+    if (g_qonv_uid.length > 0) root[@"qonv_uid"] = g_qonv_uid;
     NSData *plistData = [NSPropertyListSerialization dataWithPropertyList:root
                                                                  format:NSPropertyListBinaryFormat_v1_0
                                                                 options:0
@@ -193,6 +214,9 @@ static void ensure_persisted_loaded_locked(void) {
     if (!g_product_txids) g_product_txids = [NSMutableDictionary dictionary];
     if (!g_adapty_access_levels) g_adapty_access_levels = [NSMutableDictionary dictionary];
     if (!g_rc_entitlements_by_product) g_rc_entitlements_by_product = [NSMutableDictionary dictionary];
+    if (!g_apphud_group_by_product) g_apphud_group_by_product = [NSMutableDictionary dictionary];
+    if (!g_qonv_store_to_qid) g_qonv_store_to_qid = [NSMutableDictionary dictionary];
+    if (!g_qonv_qid_to_entitlements) g_qonv_qid_to_entitlements = [NSMutableDictionary dictionary];
 
     id act = root[@"active_purchases"];
     if ([act isKindOfClass:[NSArray class]]) {
@@ -251,6 +275,49 @@ static void ensure_persisted_loaded_locked(void) {
     }
     if ([root[@"rc_app_user_id"] isKindOfClass:[NSString class]] && ((NSString *)root[@"rc_app_user_id"]).length > 0) {
         g_rc_app_user_id = [root[@"rc_app_user_id"] copy];
+    }
+    id ahGroups = root[@"apphud_group_by_product"];
+    if ([ahGroups isKindOfClass:[NSDictionary class]]) {
+        [(NSDictionary *)ahGroups enumerateKeysAndObjectsUsingBlock:^(id k, id v, BOOL *stop) {
+            (void)stop;
+            if ([k isKindOfClass:[NSString class]] && ((NSString *)k).length > 0 &&
+                [v isKindOfClass:[NSString class]] && ((NSString *)v).length > 0) {
+                g_apphud_group_by_product[k] = v;
+            }
+        }];
+    }
+    if ([root[@"apphud_user_id"] isKindOfClass:[NSString class]] && ((NSString *)root[@"apphud_user_id"]).length > 0) {
+        g_apphud_user_id = [root[@"apphud_user_id"] copy];
+    }
+    if ([root[@"apphud_internal_id"] isKindOfClass:[NSString class]] && ((NSString *)root[@"apphud_internal_id"]).length > 0) {
+        g_apphud_internal_id = [root[@"apphud_internal_id"] copy];
+    }
+    if ([root[@"qonv_uid"] isKindOfClass:[NSString class]] && ((NSString *)root[@"qonv_uid"]).length > 0) {
+        g_qonv_uid = [root[@"qonv_uid"] copy];
+    }
+    id qStore = root[@"qonv_store_to_qid"];
+    if ([qStore isKindOfClass:[NSDictionary class]]) {
+        [(NSDictionary *)qStore enumerateKeysAndObjectsUsingBlock:^(id k, id v, BOOL *stop) {
+            (void)stop;
+            if ([k isKindOfClass:[NSString class]] && ((NSString *)k).length > 0 &&
+                [v isKindOfClass:[NSString class]] && ((NSString *)v).length > 0) {
+                g_qonv_store_to_qid[k] = v;
+            }
+        }];
+    }
+    id qEnts = root[@"qonv_qid_to_entitlements"];
+    if ([qEnts isKindOfClass:[NSDictionary class]]) {
+        [(NSDictionary *)qEnts enumerateKeysAndObjectsUsingBlock:^(id k, id v, BOOL *stop) {
+            (void)stop;
+            if ([k isKindOfClass:[NSString class]] && ((NSString *)k).length > 0 &&
+                [v isKindOfClass:[NSArray class]]) {
+                NSMutableArray<NSString *> *clean = [NSMutableArray array];
+                for (id e in (NSArray *)v) {
+                    if ([e isKindOfClass:[NSString class]] && ((NSString *)e).length > 0) [clean addObject:e];
+                }
+                if (clean.count > 0) g_qonv_qid_to_entitlements[k] = [clean copy];
+            }
+        }];
     }
 }
 
@@ -441,15 +508,9 @@ NSString *sn_receipt_generate_jws(NSString *productId,
     return sn_receipt_generate_jws_with_token(productId, transactionId, originalTxId, isSubscription, nil);
 }
 
-NSString *sn_receipt_generate_jws_with_token(NSString *productId,
-                                             NSString *transactionId,
-                                             NSString *originalTxId,
-                                             BOOL isSubscription,
-                                             NSString *appAccountToken) {
-    os_unfair_lock_lock(&g_rcpt_lock);
+static NSString *sign_es256_jws_locked(NSDictionary *pay) {
     ensure_crypto_identity_locked();
-    if (!g_priv_key || !g_cert_der) {
-        os_unfair_lock_unlock(&g_rcpt_lock);
+    if (!g_priv_key || !g_cert_der || !pay) {
         return nil;
     }
 
@@ -459,60 +520,9 @@ NSString *sn_receipt_generate_jws_with_token(NSString *productId,
         @"x5c": @[x5c0 ?: @""],
     };
 
-    long long nowMs = (long long)([[NSDate date] timeIntervalSince1970] * 1000.0);
-    long long expMs = nowMs + 365LL * 24LL * 3600LL * 1000LL;
-    NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"com.example.app";
-    NSString *tx = transactionId ?: txid_for_product_locked(productId ?: @"pro");
-    NSString *origTx = originalTxId ?: tx;
-
-    NSMutableDictionary *pay = [@{
-        @"transactionId": tx,
-        @"originalTransactionId": origTx,
-        @"appTransactionId": @"704416283118824",
-        @"bundleId": bid,
-        @"productId": productId ?: @"pro",
-        @"purchaseDate": @(nowMs),
-        @"originalPurchaseDate": @(nowMs),
-        @"quantity": @1,
-        @"type": isSubscription ? @"Auto-Renewable Subscription" : @"Non-Consumable",
-        @"inAppOwnershipType": @"PURCHASED",
-        @"signedDate": @(nowMs),
-        @"environment": @"Production",
-        @"transactionReason": @"PURCHASE",
-        @"storefront": @"USA",
-        @"storefrontId": @"143441",
-        @"currency": @"USD",
-    } mutableCopy];
-    if (isSubscription) {
-        pay[@"expiresDate"] = @(expMs);
-        pay[@"subscriptionGroupIdentifier"] = @"20456789";
-        pay[@"webOrderLineItemId"] = @"2000000099112233";
-        pay[@"isUpgraded"] = @NO;
-    }
-    if (appAccountToken.length > 0) {
-        pay[@"appAccountToken"] = appAccountToken;
-    }
-
-    NSUUID *nonceUUID = [NSUUID UUID];
-    NSUUID *vendorUUID = [[UIDevice currentDevice] identifierForVendor];
-    if (nonceUUID && vendorUUID) {
-        NSString *nonceLower = [[nonceUUID UUIDString] lowercaseString];
-        NSString *vendorLower = [[vendorUUID UUIDString] lowercaseString];
-        NSString *combined = [nonceLower stringByAppendingString:vendorLower];
-        NSData *combData = [combined dataUsingEncoding:NSUTF8StringEncoding];
-        if (combData.length > 0) {
-            uint8_t dig[CC_SHA384_DIGEST_LENGTH];
-            CC_SHA384(combData.bytes, (CC_LONG)combData.length, dig);
-            NSData *dvData = [NSData dataWithBytes:dig length:sizeof(dig)];
-            pay[@"deviceVerificationNonce"] = nonceLower;
-            pay[@"deviceVerification"] = [dvData base64EncodedStringWithOptions:0];
-        }
-    }
-
     NSData *hdrJson = [NSJSONSerialization dataWithJSONObject:hdr options:NSJSONWritingWithoutEscapingSlashes error:nil];
     NSData *payJson = [NSJSONSerialization dataWithJSONObject:pay options:NSJSONWritingWithoutEscapingSlashes error:nil];
     if (!hdrJson || !payJson) {
-        os_unfair_lock_unlock(&g_rcpt_lock);
         return nil;
     }
     if (sn_config_get()->debug_log) {
@@ -555,6 +565,109 @@ NSString *sn_receipt_generate_jws_with_token(NSString *productId,
     sn_buf_free(&b64h);
     sn_buf_free(&b64p);
     sn_buf_free(&b64s);
+    return result;
+}
+
+static void add_device_verification_fields(NSMutableDictionary *pay) {
+    NSUUID *nonceUUID = [NSUUID UUID];
+    NSUUID *vendorUUID = [[UIDevice currentDevice] identifierForVendor];
+    if (nonceUUID && vendorUUID) {
+        NSString *nonceLower = [[nonceUUID UUIDString] lowercaseString];
+        NSString *vendorLower = [[vendorUUID UUIDString] lowercaseString];
+        NSString *combined = [nonceLower stringByAppendingString:vendorLower];
+        NSData *combData = [combined dataUsingEncoding:NSUTF8StringEncoding];
+        if (combData.length > 0) {
+            uint8_t dig[CC_SHA384_DIGEST_LENGTH];
+            CC_SHA384(combData.bytes, (CC_LONG)combData.length, dig);
+            NSData *dvData = [NSData dataWithBytes:dig length:sizeof(dig)];
+            pay[@"deviceVerificationNonce"] = nonceLower;
+            pay[@"deviceVerification"] = [dvData base64EncodedStringWithOptions:0];
+        }
+    }
+}
+
+NSString *sn_receipt_generate_jws_with_token(NSString *productId,
+                                             NSString *transactionId,
+                                             NSString *originalTxId,
+                                             BOOL isSubscription,
+                                             NSString *appAccountToken) {
+    os_unfair_lock_lock(&g_rcpt_lock);
+    ensure_crypto_identity_locked();
+    if (!g_priv_key || !g_cert_der) {
+        os_unfair_lock_unlock(&g_rcpt_lock);
+        return nil;
+    }
+
+    long long nowMs = (long long)([[NSDate date] timeIntervalSince1970] * 1000.0);
+    long long expMs = nowMs + 365LL * 24LL * 3600LL * 1000LL;
+    NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"com.example.app";
+    NSString *tx = transactionId ?: txid_for_product_locked(productId ?: @"pro");
+    NSString *origTx = originalTxId ?: tx;
+
+    NSMutableDictionary *pay = [@{
+        @"transactionId": tx,
+        @"originalTransactionId": origTx,
+        @"appTransactionId": @"704416283118824",
+        @"bundleId": bid,
+        @"productId": productId ?: @"pro",
+        @"purchaseDate": @(nowMs),
+        @"originalPurchaseDate": @(nowMs),
+        @"quantity": @1,
+        @"type": isSubscription ? @"Auto-Renewable Subscription" : @"Non-Consumable",
+        @"inAppOwnershipType": @"PURCHASED",
+        @"signedDate": @(nowMs),
+        @"environment": @"Production",
+        @"transactionReason": @"PURCHASE",
+        @"storefront": @"USA",
+        @"storefrontId": @"143441",
+        @"currency": @"USD",
+    } mutableCopy];
+    if (isSubscription) {
+        pay[@"expiresDate"] = @(expMs);
+        pay[@"subscriptionGroupIdentifier"] = @"20456789";
+        pay[@"webOrderLineItemId"] = @"2000000099112233";
+        pay[@"isUpgraded"] = @NO;
+    }
+    if (appAccountToken.length > 0) {
+        pay[@"appAccountToken"] = appAccountToken;
+    }
+    add_device_verification_fields(pay);
+
+    NSString *result = sign_es256_jws_locked(pay);
+    os_unfair_lock_unlock(&g_rcpt_lock);
+    return result;
+}
+
+NSString *sn_receipt_generate_app_transaction_jws(void) {
+    os_unfair_lock_lock(&g_rcpt_lock);
+    ensure_crypto_identity_locked();
+    if (!g_priv_key || !g_cert_der) {
+        os_unfair_lock_unlock(&g_rcpt_lock);
+        return nil;
+    }
+    NSBundle *mb = [NSBundle mainBundle];
+    NSString *bid = mb.bundleIdentifier ?: @"com.example.app";
+    id rawVer = [mb objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+    NSString *appVer = [rawVer isKindOfClass:[NSString class]] ? (NSString *)rawVer : @"1.0";
+    long long nowMs = (long long)([[NSDate date] timeIntervalSince1970] * 1000.0);
+    long long origMs = nowMs - 86400LL * 1000LL;
+
+    NSMutableDictionary *pay = [@{
+        @"appTransactionId": @"704416283118824",
+        @"bundleId": bid,
+        @"applicationVersion": appVer,
+        @"originalApplicationVersion": appVer,
+        @"originalPurchaseDate": @(origMs),
+        @"receiptCreationDate": @(nowMs),
+        @"receiptType": @"Production",
+        @"signedDate": @(nowMs),
+        @"environment": @"Production",
+        @"storefront": @"USA",
+        @"storefrontId": @"143441",
+    } mutableCopy];
+    add_device_verification_fields(pay);
+
+    NSString *result = sign_es256_jws_locked(pay);
     os_unfair_lock_unlock(&g_rcpt_lock);
     return result;
 }
@@ -1270,6 +1383,739 @@ static BOOL should_intercept_rc_request(NSURLRequest *req, NSURL *url, NSData *e
     return !isRestore && ([d[@"receipt_data"] isKindOfClass:[NSString class]] && ((NSString *)d[@"receipt_data"]).length > 0);
 }
 
+static NSData *read_request_body(NSURLRequest *req, NSData *explicitBody);
+
+/* ---- Apphud SDK helpers ---- */
+
+static BOOL is_apphud_host(NSString *host) {
+    return host && ([host containsString:@"apphud.com"] || [host containsString:@"apphud.io"]);
+}
+
+static BOOL is_apphud_subscriptions_url(NSURL *url) {
+    if (!url) return NO;
+    NSString *h = [[url host] lowercaseString];
+    NSString *p = [[url path] lowercaseString];
+    return is_apphud_host(h) && [p hasSuffix:@"/subscriptions"];
+}
+
+static BOOL is_apphud_customers_url(NSURL *url) {
+    if (!url) return NO;
+    NSString *h = [[url host] lowercaseString];
+    NSString *p = [[url path] lowercaseString];
+    return is_apphud_host(h) && [p hasSuffix:@"/customers"];
+}
+
+static BOOL is_apphud_learn_url(NSURL *url) {
+    if (!url) return NO;
+    NSString *h = [[url host] lowercaseString];
+    NSString *p = [[url path] lowercaseString];
+    return is_apphud_host(h) && ([p hasSuffix:@"/products"] || [p containsString:@"/paywall_configs"]);
+}
+
+static NSString *apphud_iso_string(NSDate *date) {
+    NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
+    fmt.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    fmt.timeZone = [NSTimeZone timeZoneWithAbbreviation:@"UTC"];
+    fmt.dateFormat = @"yyyy-MM-dd'T'HH:mm:ss.SSS'Z'";
+    return [fmt stringFromDate:date ?: [NSDate date]];
+}
+
+static BOOL learn_apphud_groups_from_obj_locked(id obj) {
+    BOOL changed = NO;
+    if ([obj isKindOfClass:[NSDictionary class]]) {
+        NSDictionary *d = (NSDictionary *)obj;
+        NSString *gid = [d[@"group_id"] isKindOfClass:[NSString class]] ? d[@"group_id"] : nil;
+        NSString *pid = [d[@"product_id"] isKindOfClass:[NSString class]] ? d[@"product_id"] : nil;
+        if (pid.length == 0 && [d[@"store"] isKindOfClass:[NSString class]] &&
+            [d[@"id"] isKindOfClass:[NSString class]]) {
+            pid = d[@"id"];
+        }
+        if (pid.length > 0 && gid.length > 0) {
+            if (!g_apphud_group_by_product) g_apphud_group_by_product = [NSMutableDictionary dictionary];
+            if (![g_apphud_group_by_product[pid] isEqualToString:gid]) {
+                g_apphud_group_by_product[pid] = [gid copy];
+                changed = YES;
+            }
+        }
+        for (id val in [d allValues]) {
+            if ([val isKindOfClass:[NSDictionary class]] || [val isKindOfClass:[NSArray class]]) {
+                if (learn_apphud_groups_from_obj_locked(val)) changed = YES;
+            }
+        }
+    } else if ([obj isKindOfClass:[NSArray class]]) {
+        for (id item in (NSArray *)obj) {
+            if ([item isKindOfClass:[NSDictionary class]] || [item isKindOfClass:[NSArray class]]) {
+                if (learn_apphud_groups_from_obj_locked(item)) changed = YES;
+            }
+        }
+    }
+    return changed;
+}
+
+static void learn_apphud_from_response_data(NSData *data) {
+    if (data.length == 0) return;
+    id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if (![json isKindOfClass:[NSDictionary class]]) return;
+    NSDictionary *root = (NSDictionary *)json;
+    id dataNode = root[@"data"];
+    NSDictionary *results = nil;
+    if ([dataNode isKindOfClass:[NSDictionary class]]) {
+        id resNode = ((NSDictionary *)dataNode)[@"results"];
+        if ([resNode isKindOfClass:[NSDictionary class]]) {
+            results = (NSDictionary *)resNode;
+        }
+    }
+
+    os_unfair_lock_lock(&g_rcpt_lock);
+    ensure_persisted_loaded_locked();
+    BOOL changed = NO;
+    if (results) {
+        id uid = results[@"user_id"];
+        if ([uid isKindOfClass:[NSString class]] && ((NSString *)uid).length > 0 &&
+            ![(NSString *)uid isEqualToString:g_apphud_user_id]) {
+            g_apphud_user_id = [(NSString *)uid copy];
+            changed = YES;
+        }
+        id iid = results[@"id"];
+        if ([iid isKindOfClass:[NSString class]] && ((NSString *)iid).length > 0 &&
+            ![(NSString *)iid isEqualToString:g_apphud_internal_id]) {
+            g_apphud_internal_id = [(NSString *)iid copy];
+            changed = YES;
+        }
+        if ([results[@"paywalls"] isKindOfClass:[NSArray class]]) {
+            g_apphud_cached_paywalls = [results[@"paywalls"] copy];
+        }
+        if ([results[@"placements"] isKindOfClass:[NSArray class]]) {
+            g_apphud_cached_placements = [results[@"placements"] copy];
+        }
+        if ([results[@"currency"] isKindOfClass:[NSDictionary class]]) {
+            g_apphud_cached_currency = [results[@"currency"] copy];
+        }
+    }
+    if (learn_apphud_groups_from_obj_locked(root)) {
+        changed = YES;
+    }
+    if (changed) {
+        save_persisted_state_locked();
+    }
+    os_unfair_lock_unlock(&g_rcpt_lock);
+    if (changed) {
+        sn_logf("APPHUD", "Updated learned Apphud metadata");
+    }
+}
+
+static void extract_apphud_request_info(NSURLRequest *req,
+                                        NSData *body,
+                                        BOOL markActive,
+                                        NSString **outPid,
+                                        NSString **outTxId,
+                                        BOOL *outIsSub) {
+    if (outPid) *outPid = nil;
+    if (outTxId) *outTxId = nil;
+    if (outIsSub) *outIsSub = NO;
+
+    NSData *b = read_request_body(req, body);
+    if (b.length == 0) return;
+    id json = [NSJSONSerialization JSONObjectWithData:b options:0 error:nil];
+    if (![json isKindOfClass:[NSDictionary class]]) return;
+    NSDictionary *d = (NSDictionary *)json;
+
+    NSString *reqUid = nil;
+    if ([d[@"user_id"] isKindOfClass:[NSString class]] && ((NSString *)d[@"user_id"]).length > 0) {
+        reqUid = d[@"user_id"];
+    } else if ([d[@"customer_id"] isKindOfClass:[NSString class]] && ((NSString *)d[@"customer_id"]).length > 0) {
+        reqUid = d[@"customer_id"];
+    }
+
+    NSDictionary *txDict = [d[@"transaction"] isKindOfClass:[NSDictionary class]] ? d[@"transaction"] : nil;
+    NSDictionary *pinfoDict = [d[@"product_info"] isKindOfClass:[NSDictionary class]] ? d[@"product_info"] : nil;
+
+    NSString *pid = nil;
+    if ([d[@"product_id"] isKindOfClass:[NSString class]] && ((NSString *)d[@"product_id"]).length > 0) {
+        pid = d[@"product_id"];
+    } else if ([txDict[@"product_id"] isKindOfClass:[NSString class]] && ((NSString *)txDict[@"product_id"]).length > 0) {
+        pid = txDict[@"product_id"];
+    } else if ([pinfoDict[@"product_id"] isKindOfClass:[NSString class]] && ((NSString *)pinfoDict[@"product_id"]).length > 0) {
+        pid = pinfoDict[@"product_id"];
+    }
+
+    NSString *txId = nil;
+    if ([d[@"original_transaction_id"] isKindOfClass:[NSString class]] && ((NSString *)d[@"original_transaction_id"]).length > 0) {
+        txId = d[@"original_transaction_id"];
+    } else if ([d[@"transaction_id"] isKindOfClass:[NSString class]] && ((NSString *)d[@"transaction_id"]).length > 0) {
+        txId = d[@"transaction_id"];
+    } else if ([txDict[@"original_transaction_id"] isKindOfClass:[NSString class]] && ((NSString *)txDict[@"original_transaction_id"]).length > 0) {
+        txId = txDict[@"original_transaction_id"];
+    } else if ([txDict[@"transaction_id"] isKindOfClass:[NSString class]] && ((NSString *)txDict[@"transaction_id"]).length > 0) {
+        txId = txDict[@"transaction_id"];
+    }
+
+    BOOL hasSubHint = NO;
+    BOOL explicitNonSub = NO;
+    if (pinfoDict) {
+        if ([pinfoDict[@"period"] isKindOfClass:[NSDictionary class]] ||
+            [pinfoDict[@"subscription_period"] isKindOfClass:[NSDictionary class]] ||
+            ([pinfoDict[@"unit"] isKindOfClass:[NSString class]] && ((NSString *)pinfoDict[@"unit"]).length > 0)) {
+            hasSubHint = YES;
+        }
+        id typeVal = pinfoDict[@"type"];
+        if ([typeVal isKindOfClass:[NSString class]]) {
+            NSString *tl = [(NSString *)typeVal lowercaseString];
+            if ([tl containsString:@"auto"] || [tl containsString:@"sub"]) {
+                hasSubHint = YES;
+            } else if ([tl containsString:@"consum"] || [tl containsString:@"non"]) {
+                explicitNonSub = YES;
+            }
+        }
+    }
+
+    if (reqUid.length > 0) {
+        os_unfair_lock_lock(&g_rcpt_lock);
+        ensure_persisted_loaded_locked();
+        if (![reqUid isEqualToString:g_apphud_user_id]) {
+            g_apphud_user_id = [reqUid copy];
+            save_persisted_state_locked();
+        }
+        os_unfair_lock_unlock(&g_rcpt_lock);
+    }
+
+    BOOL isSub = NO;
+    if (pid.length > 0) {
+        os_unfair_lock_lock(&g_rcpt_lock);
+        ensure_persisted_loaded_locked();
+        if (g_product_subs && g_product_subs[pid]) {
+            isSub = [g_product_subs[pid] boolValue];
+        } else if (explicitNonSub) {
+            isSub = NO;
+        } else if (hasSubHint) {
+            isSub = YES;
+        } else {
+            isSub = is_subscription_locked(pid);
+        }
+        os_unfair_lock_unlock(&g_rcpt_lock);
+
+        if (markActive) {
+            sn_receipt_mark_active_purchase(pid, isSub, txId);
+        }
+    }
+
+    if (outPid) *outPid = pid;
+    if (outTxId) *outTxId = txId;
+    if (outIsSub) *outIsSub = isSub;
+}
+
+static NSArray<NSDictionary *> *build_apphud_items_locked(NSArray<NSString *> *pids) {
+    NSDate *now = [NSDate date];
+    NSDate *started = [now dateByAddingTimeInterval:-60.0];
+    NSDate *exp = [now dateByAddingTimeInterval:365.0 * 24.0 * 3600.0];
+    NSString *startedIso = apphud_iso_string(started);
+    NSString *expIso = apphud_iso_string(exp);
+
+    NSMutableArray<NSDictionary *> *items = [NSMutableArray array];
+    for (NSString *pid in pids) {
+        if (![pid isKindOfClass:[NSString class]] || pid.length == 0) continue;
+        NSString *tx = txid_for_product_locked(pid);
+        BOOL isSub = is_subscription_locked(pid);
+        if (isSub) {
+            NSString *gid = g_apphud_group_by_product[pid] ?: @"";
+            [items addObject:@{
+                @"id": [NSString stringWithFormat:@"vsp_sub_%@", tx],
+                @"kind": @"autorenewable",
+                @"product_id": pid,
+                @"expires_at": expIso,
+                @"started_at": startedIso,
+                @"cancelled_at": [NSNull null],
+                @"in_retry_billing": @NO,
+                @"autorenew_enabled": @YES,
+                @"introductory_activated": @NO,
+                @"environment": @"production",
+                @"local": @NO,
+                @"group_id": gid,
+                @"status": @"regular",
+                @"original_transaction_id": tx,
+                @"autorenew_product_id": pid,
+            }];
+        } else {
+            [items addObject:@{
+                @"kind": @"nonrenewable",
+                @"product_id": pid,
+                @"started_at": startedIso,
+                @"cancelled_at": [NSNull null],
+                @"environment": @"production",
+                @"local": @NO,
+                @"transaction_id": tx,
+                @"is_consumable": @NO,
+            }];
+        }
+    }
+    return items;
+}
+
+static NSData *build_apphud_user_json(NSURLRequest *req, NSURL *url, NSData *body) {
+    BOOL markActive = is_apphud_subscriptions_url(url);
+    NSString *reqPid = nil;
+    NSString *reqTxId = nil;
+    BOOL reqIsSub = NO;
+    extract_apphud_request_info(req, body, markActive, &reqPid, &reqTxId, &reqIsSub);
+
+    os_unfair_lock_lock(&g_rcpt_lock);
+    ensure_persisted_loaded_locked();
+    if (reqPid.length > 0 && reqTxId.length > 0) {
+        if (!g_product_txids) g_product_txids = [NSMutableDictionary dictionary];
+        g_product_txids[reqPid] = [reqTxId copy];
+    }
+    NSArray<NSString *> *pids = active_or_known_products_locked(reqPid);
+    if (pids.count == 0) {
+        pids = reqPid.length > 0 ? @[reqPid] : @[];
+    }
+    NSArray<NSDictionary *> *items = build_apphud_items_locked(pids);
+    NSString *userId = g_apphud_user_id.length > 0
+        ? [g_apphud_user_id copy]
+        : [[[NSUUID UUID] UUIDString] lowercaseString];
+    NSString *internalId = g_apphud_internal_id.length > 0 ? [g_apphud_internal_id copy] : userId;
+    if (g_apphud_user_id.length == 0) {
+        g_apphud_user_id = [userId copy];
+    }
+    NSMutableDictionary *results = [@{
+        @"id": internalId,
+        @"user_id": userId,
+        @"swizzle_disabled": @NO,
+        @"total_devices_count": @1,
+        @"subscriptions": items ?: @[],
+    } mutableCopy];
+    if (g_apphud_cached_paywalls) results[@"paywalls"] = g_apphud_cached_paywalls;
+    if (g_apphud_cached_placements) results[@"placements"] = g_apphud_cached_placements;
+    if (g_apphud_cached_currency) results[@"currency"] = g_apphud_cached_currency;
+    os_unfair_lock_unlock(&g_rcpt_lock);
+
+    NSDictionary *envelope = @{
+        @"data": @{
+            @"results": results,
+        },
+        @"errors": [NSNull null],
+    };
+    return [NSJSONSerialization dataWithJSONObject:envelope options:0 error:nil];
+}
+
+static NSData *patch_apphud_customers_response(NSData *origData,
+                                               NSURLRequest *req,
+                                               NSURL *url,
+                                               NSData *body) {
+    learn_apphud_from_response_data(origData);
+    extract_apphud_request_info(req, body, NO, NULL, NULL, NULL);
+
+    os_unfair_lock_lock(&g_rcpt_lock);
+    ensure_persisted_loaded_locked();
+    BOOL active = (g_active_purchases && g_active_purchases.count > 0);
+    NSArray<NSString *> *activePids = active ? [g_active_purchases array] : @[];
+    os_unfair_lock_unlock(&g_rcpt_lock);
+
+    if (!active) {
+        return origData;
+    }
+    if (origData.length == 0) {
+        return build_apphud_user_json(req, url, body);
+    }
+
+    id parsed = [NSJSONSerialization JSONObjectWithData:origData
+                                                options:NSJSONReadingMutableContainers
+                                                  error:nil];
+    if (![parsed isKindOfClass:[NSMutableDictionary class]]) {
+        return build_apphud_user_json(req, url, body);
+    }
+    NSMutableDictionary *root = (NSMutableDictionary *)parsed;
+    NSMutableDictionary *dataDict = [root[@"data"] isKindOfClass:[NSMutableDictionary class]] ? root[@"data"] : nil;
+    if (!dataDict) {
+        return build_apphud_user_json(req, url, body);
+    }
+    NSMutableDictionary *results = [dataDict[@"results"] isKindOfClass:[NSMutableDictionary class]] ? dataDict[@"results"] : nil;
+    if (!results) {
+        return build_apphud_user_json(req, url, body);
+    }
+
+    os_unfair_lock_lock(&g_rcpt_lock);
+    ensure_persisted_loaded_locked();
+    NSArray<NSDictionary *> *synthItems = build_apphud_items_locked(activePids);
+    os_unfair_lock_unlock(&g_rcpt_lock);
+
+    NSMutableSet<NSString *> *activeSet = [NSMutableSet setWithArray:activePids];
+    NSMutableArray *merged = [NSMutableArray array];
+    id existingSubs = results[@"subscriptions"];
+    if ([existingSubs isKindOfClass:[NSArray class]]) {
+        for (id entry in (NSArray *)existingSubs) {
+            if ([entry isKindOfClass:[NSDictionary class]]) {
+                NSString *ep = ((NSDictionary *)entry)[@"product_id"];
+                if ([ep isKindOfClass:[NSString class]] && [activeSet containsObject:ep]) {
+                    continue;
+                }
+            }
+            [merged addObject:entry];
+        }
+    }
+    [merged addObjectsFromArray:synthItems];
+    results[@"subscriptions"] = merged;
+    [results removeObjectForKey:@"autorenewables"];
+    [results removeObjectForKey:@"nonrenewables"];
+    results[@"swizzle_disabled"] = @NO;
+
+    NSData *out = [NSJSONSerialization dataWithJSONObject:root options:0 error:nil];
+    return out.length > 0 ? out : build_apphud_user_json(req, url, body);
+}
+
+/* ---- Qonversion SDK helpers ---- */
+
+static BOOL is_qonv_host(NSString *host) {
+    return host && [host containsString:@"qonversion.io"] && ![host containsString:@"sdk-logs."];
+}
+
+static BOOL is_qonv_init_url(NSURL *url) {
+    if (!url) return NO;
+    NSString *h = [[url host] lowercaseString];
+    NSString *p = [[url path] lowercaseString];
+    return is_qonv_host(h) && [p hasSuffix:@"/v1/user/init"];
+}
+
+static BOOL is_qonv_purchase_url(NSURL *url) {
+    if (!url) return NO;
+    NSString *h = [[url host] lowercaseString];
+    NSString *p = [[url path] lowercaseString];
+    return is_qonv_host(h) && [p hasSuffix:@"/v1/user/purchase"];
+}
+
+static BOOL qonv_request_is_restore_like(NSURLRequest *req) {
+    if (!req) return NO;
+    NSString *trig = [[req valueForHTTPHeaderField:@"Trigger"] lowercaseString];
+    if (trig.length == 0) return NO;
+    return [trig isEqualToString:@"restore"] ||
+           [trig isEqualToString:@"synchistoricaldata"] ||
+           [trig isEqualToString:@"handlestorekit2transactions"];
+}
+
+static void learn_qonv_from_response_data(NSData *data) {
+    if (data.length == 0) return;
+    id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if (![json isKindOfClass:[NSDictionary class]]) return;
+    NSDictionary *root = (NSDictionary *)json;
+    NSDictionary *d = [root[@"data"] isKindOfClass:[NSDictionary class]] ? root[@"data"] : nil;
+    if (!d) return;
+
+    os_unfair_lock_lock(&g_rcpt_lock);
+    ensure_persisted_loaded_locked();
+    if (!g_qonv_store_to_qid) g_qonv_store_to_qid = [NSMutableDictionary dictionary];
+    if (!g_qonv_qid_to_entitlements) g_qonv_qid_to_entitlements = [NSMutableDictionary dictionary];
+    if (!g_product_subs) g_product_subs = [NSMutableDictionary dictionary];
+
+    BOOL changed = NO;
+    id uid = d[@"uid"];
+    if ([uid isKindOfClass:[NSString class]] && ((NSString *)uid).length > 0 &&
+        ![(NSString *)uid isEqualToString:g_qonv_uid]) {
+        g_qonv_uid = [(NSString *)uid copy];
+        changed = YES;
+    }
+
+    NSArray<NSString *> *prodKeys = @[@"products", @"user_products"];
+    for (NSString *pk in prodKeys) {
+        id arr = d[pk];
+        if (![arr isKindOfClass:[NSArray class]]) continue;
+        if ([pk isEqualToString:@"products"]) g_qonv_cached_products = [arr copy];
+        if ([pk isEqualToString:@"user_products"]) g_qonv_cached_user_products = [arr copy];
+        for (id item in (NSArray *)arr) {
+            if (![item isKindOfClass:[NSDictionary class]]) continue;
+            NSDictionary *pd = (NSDictionary *)item;
+            NSString *qid = [pd[@"id"] isKindOfClass:[NSString class]] ? pd[@"id"] : nil;
+            NSString *sid = [pd[@"store_id"] isKindOfClass:[NSString class]] ? pd[@"store_id"] : nil;
+            if (qid.length > 0 && sid.length > 0) {
+                if (![g_qonv_store_to_qid[sid] isEqualToString:qid]) {
+                    g_qonv_store_to_qid[sid] = [qid copy];
+                    changed = YES;
+                }
+                id tVal = pd[@"type"];
+                if ([tVal respondsToSelector:@selector(intValue)] && !g_product_subs[sid]) {
+                    g_product_subs[sid] = @([tVal intValue] != 2);
+                    changed = YES;
+                }
+            }
+        }
+    }
+
+    if ([d[@"offerings"] isKindOfClass:[NSArray class]]) {
+        g_qonv_cached_offerings = [d[@"offerings"] copy];
+    }
+
+    id pp = d[@"products_permissions"];
+    if ([pp isKindOfClass:[NSDictionary class]]) {
+        g_qonv_cached_products_permissions = [pp copy];
+        __block BOOL ppChanged = NO;
+        [(NSDictionary *)pp enumerateKeysAndObjectsUsingBlock:^(id k, id v, BOOL *stop) {
+            (void)stop;
+            if (![k isKindOfClass:[NSString class]] || ((NSString *)k).length == 0) return;
+            if (![v isKindOfClass:[NSArray class]]) return;
+            NSMutableArray<NSString *> *clean = [NSMutableArray array];
+            for (id e in (NSArray *)v) {
+                if ([e isKindOfClass:[NSString class]] && ((NSString *)e).length > 0) [clean addObject:e];
+            }
+            if (clean.count > 0 && ![g_qonv_qid_to_entitlements[k] isEqualToArray:clean]) {
+                g_qonv_qid_to_entitlements[k] = [clean copy];
+                ppChanged = YES;
+            }
+        }];
+        if (ppChanged) changed = YES;
+    }
+
+    if (changed) {
+        save_persisted_state_locked();
+    }
+    os_unfair_lock_unlock(&g_rcpt_lock);
+    if (changed) {
+        sn_logf("QONV", "Updated learned Qonversion metadata");
+    }
+}
+
+static void extract_qonv_request_info(NSURLRequest *req,
+                                      NSData *body,
+                                      BOOL markActive,
+                                      NSString **outPid,
+                                      NSString **outTxId,
+                                      BOOL *outIsSub) {
+    if (outPid) *outPid = nil;
+    if (outTxId) *outTxId = nil;
+    if (outIsSub) *outIsSub = NO;
+
+    NSData *b = read_request_body(req, body);
+    if (b.length == 0) return;
+    id json = [NSJSONSerialization JSONObjectWithData:b options:0 error:nil];
+    if (![json isKindOfClass:[NSDictionary class]]) return;
+    NSDictionary *d = (NSDictionary *)json;
+
+    NSString *reqUid = [d[@"uid"] isKindOfClass:[NSString class]] ? d[@"uid"] : nil;
+    if (reqUid.length > 0) {
+        os_unfair_lock_lock(&g_rcpt_lock);
+        ensure_persisted_loaded_locked();
+        if (![reqUid isEqualToString:g_qonv_uid]) {
+            g_qonv_uid = [reqUid copy];
+            save_persisted_state_locked();
+        }
+        os_unfair_lock_unlock(&g_rcpt_lock);
+    }
+
+    NSDictionary *purch = [d[@"purchase"] isKindOfClass:[NSDictionary class]] ? d[@"purchase"] : nil;
+    NSString *pid = nil;
+    NSString *txId = nil;
+    BOOL hasPeriod = NO;
+    if (purch) {
+        if ([purch[@"product"] isKindOfClass:[NSString class]] && ((NSString *)purch[@"product"]).length > 0) {
+            pid = purch[@"product"];
+        }
+        if ([purch[@"original_transaction_id"] isKindOfClass:[NSString class]] &&
+            ((NSString *)purch[@"original_transaction_id"]).length > 0) {
+            txId = purch[@"original_transaction_id"];
+        } else if ([purch[@"transaction_id"] isKindOfClass:[NSString class]] &&
+                   ((NSString *)purch[@"transaction_id"]).length > 0) {
+            txId = purch[@"transaction_id"];
+        }
+        id pu = purch[@"period_unit"];
+        if ([pu isKindOfClass:[NSString class]] && ((NSString *)pu).length > 0) {
+            hasPeriod = YES;
+        } else if ([pu isKindOfClass:[NSNumber class]]) {
+            hasPeriod = YES;
+        }
+    }
+
+    BOOL isSub = NO;
+    if (pid.length > 0) {
+        os_unfair_lock_lock(&g_rcpt_lock);
+        ensure_persisted_loaded_locked();
+        if (g_product_subs && g_product_subs[pid]) {
+            isSub = [g_product_subs[pid] boolValue];
+        } else if (hasPeriod) {
+            isSub = YES;
+        } else {
+            isSub = is_subscription_locked(pid);
+        }
+        os_unfair_lock_unlock(&g_rcpt_lock);
+
+        if (markActive) {
+            sn_receipt_mark_active_purchase(pid, isSub, txId);
+        }
+    }
+
+    if (outPid) *outPid = pid;
+    if (outTxId) *outTxId = txId;
+    if (outIsSub) *outIsSub = isSub;
+}
+
+static NSArray<NSDictionary *> *build_qonv_permissions_locked(NSArray<NSString *> *pids) {
+    long long nowSec = (long long)[[NSDate date] timeIntervalSince1970];
+    long long startSec = nowSec - 60LL;
+    long long expSec = nowSec + 365LL * 86400LL;
+
+    NSMutableArray<NSDictionary *> *perms = [NSMutableArray array];
+    NSMutableSet<NSString *> *seenEnts = [NSMutableSet set];
+    for (NSString *storeId in pids) {
+        if (![storeId isKindOfClass:[NSString class]] || storeId.length == 0) continue;
+        NSString *qid = g_qonv_store_to_qid[storeId] ?: storeId;
+        NSArray<NSString *> *entIds = g_qonv_qid_to_entitlements[qid] ?: g_qonv_qid_to_entitlements[storeId];
+        BOOL usingFallback = NO;
+        if (entIds.count == 0 && g_qonv_qid_to_entitlements.count == 0) {
+            entIds = @[@"premium", @"pro", @"plus", @"full_access"];
+            usingFallback = YES;
+        }
+        if (entIds.count == 0) continue;
+
+        BOOL isSub = is_subscription_locked(storeId);
+        NSString *tx = txid_for_product_locked(storeId);
+        NSMutableDictionary *txObj = [@{
+            @"environment": @"production",
+            @"ownership_type": @"owner",
+            @"type": isSub ? @"subscription_started" : @"nonconsumable_purchase",
+            @"transaction_id": tx,
+            @"original_transaction_id": tx,
+            @"transaction_timestamp": @(startSec),
+        } mutableCopy];
+        if (isSub) {
+            txObj[@"expiration_timestamp"] = @(expSec);
+        }
+
+        for (NSString *entId in entIds) {
+            if (usingFallback && [seenEnts containsObject:entId]) continue;
+            [seenEnts addObject:entId];
+            NSMutableDictionary *perm = [@{
+                @"id": entId,
+                @"associated_product": qid,
+                @"active": @1,
+                @"renew_state": isSub ? @1 : @(-1),
+                @"source": @"appstore",
+                @"grant_type": @"purchase",
+                @"current_period_type": @"regular",
+                @"started_timestamp": @(startSec),
+                @"first_purchase_timestamp": @(startSec),
+                @"last_purchase_timestamp": @(startSec),
+                @"renews_count": @0,
+                @"store_transactions": @[txObj],
+            } mutableCopy];
+            if (isSub) {
+                perm[@"expiration_timestamp"] = @(expSec);
+            }
+            [perms addObject:perm];
+        }
+    }
+    return perms;
+}
+
+static NSData *build_qonv_response_json(NSURLRequest *req, NSURL *url, NSData *body) {
+    BOOL markActive = is_qonv_purchase_url(url);
+    NSString *reqPid = nil;
+    NSString *reqTxId = nil;
+    BOOL reqIsSub = NO;
+    extract_qonv_request_info(req, body, markActive, &reqPid, &reqTxId, &reqIsSub);
+
+    os_unfair_lock_lock(&g_rcpt_lock);
+    ensure_persisted_loaded_locked();
+    if (reqPid.length > 0 && reqTxId.length > 0) {
+        if (!g_product_txids) g_product_txids = [NSMutableDictionary dictionary];
+        g_product_txids[reqPid] = [reqTxId copy];
+    }
+    NSArray<NSString *> *pids = active_or_known_products_locked(reqPid);
+    if (pids.count == 0) {
+        pids = reqPid.length > 0 ? @[reqPid] : @[];
+    }
+    NSArray<NSDictionary *> *perms = build_qonv_permissions_locked(pids);
+    NSString *uid = g_qonv_uid.length > 0
+        ? [g_qonv_uid copy]
+        : [NSString stringWithFormat:@"QON_%@", [[[NSUUID UUID] UUIDString] lowercaseString]];
+    if (g_qonv_uid.length == 0) {
+        g_qonv_uid = [uid copy];
+    }
+    long long nowSec = (long long)[[NSDate date] timeIntervalSince1970];
+    NSMutableDictionary *data = [@{
+        @"timestamp": @(nowSec),
+        @"uid": uid,
+        @"permissions": perms ?: @[],
+        @"products": g_qonv_cached_products ?: @[],
+        @"user_products": g_qonv_cached_user_products ?: @[],
+    } mutableCopy];
+    if (g_qonv_cached_offerings) data[@"offerings"] = g_qonv_cached_offerings;
+    if (g_qonv_cached_products_permissions) data[@"products_permissions"] = g_qonv_cached_products_permissions;
+    os_unfair_lock_unlock(&g_rcpt_lock);
+
+    NSDictionary *envelope = @{
+        @"success": @YES,
+        @"data": data,
+    };
+    return [NSJSONSerialization dataWithJSONObject:envelope options:0 error:nil];
+}
+
+static NSData *patch_qonv_init_response(NSData *origData,
+                                        NSURLRequest *req,
+                                        NSURL *url,
+                                        NSData *body) {
+    learn_qonv_from_response_data(origData);
+    extract_qonv_request_info(req, body, NO, NULL, NULL, NULL);
+
+    BOOL restoreLike = qonv_request_is_restore_like(req);
+    os_unfair_lock_lock(&g_rcpt_lock);
+    ensure_persisted_loaded_locked();
+    BOOL hasActive = (g_active_purchases && g_active_purchases.count > 0);
+    NSArray<NSString *> *pids = hasActive
+        ? [g_active_purchases array]
+        : (restoreLike ? active_or_known_products_locked(nil) : @[]);
+    os_unfair_lock_unlock(&g_rcpt_lock);
+
+    if (pids.count == 0) {
+        return origData;
+    }
+    if (origData.length == 0) {
+        return build_qonv_response_json(req, url, body);
+    }
+
+    id parsed = [NSJSONSerialization JSONObjectWithData:origData
+                                                options:NSJSONReadingMutableContainers
+                                                  error:nil];
+    if (![parsed isKindOfClass:[NSMutableDictionary class]]) {
+        return build_qonv_response_json(req, url, body);
+    }
+    NSMutableDictionary *root = (NSMutableDictionary *)parsed;
+    NSMutableDictionary *data = [root[@"data"] isKindOfClass:[NSMutableDictionary class]] ? root[@"data"] : nil;
+    if (!data) {
+        return build_qonv_response_json(req, url, body);
+    }
+
+    os_unfair_lock_lock(&g_rcpt_lock);
+    ensure_persisted_loaded_locked();
+    NSArray<NSDictionary *> *synthPerms = build_qonv_permissions_locked(pids);
+    os_unfair_lock_unlock(&g_rcpt_lock);
+
+    NSMutableSet<NSString *> *synthIds = [NSMutableSet set];
+    for (NSDictionary *p in synthPerms) {
+        NSString *eid = p[@"id"];
+        if ([eid isKindOfClass:[NSString class]]) [synthIds addObject:eid];
+    }
+    NSMutableArray *merged = [NSMutableArray array];
+    id existingPerms = data[@"permissions"];
+    if ([existingPerms isKindOfClass:[NSArray class]]) {
+        for (id entry in (NSArray *)existingPerms) {
+            if ([entry isKindOfClass:[NSDictionary class]]) {
+                NSString *eid = ((NSDictionary *)entry)[@"id"];
+                if ([eid isKindOfClass:[NSString class]] && [synthIds containsObject:eid]) {
+                    continue;
+                }
+            }
+            [merged addObject:entry];
+        }
+    }
+    [merged addObjectsFromArray:synthPerms];
+    data[@"permissions"] = merged;
+    root[@"success"] = @YES;
+
+    NSData *out = [NSJSONSerialization dataWithJSONObject:root options:0 error:nil];
+    return out.length > 0 ? out : build_qonv_response_json(req, url, body);
+}
+
+static BOOL is_passthrough_patch_url(NSURL *url) {
+    if (!url) return NO;
+    return is_apphud_customers_url(url) || is_apphud_learn_url(url) || is_qonv_init_url(url);
+}
+
 static BOOL should_intercept_adapty_url(NSURL *url) {
     if (!url) return NO;
     if (is_adapty_validate_url(url)) return YES;
@@ -1305,6 +2151,44 @@ static NSData *read_request_body(NSURLRequest *req, NSData *explicitBody) {
         [stream close];
     }
     return acc.length > 0 ? acc : nil;
+}
+
+static void vsp_echo_idempotency_if_needed(NSURLRequest *origReq, NSURL *origUrl, NSMutableDictionary *hdrs) {
+    if (!origReq || !origUrl || !hdrs) return;
+    if (!is_apphud_host([[origUrl host] lowercaseString])) return;
+    NSString *idem = [origReq valueForHTTPHeaderField:@"Idempotency-Key"];
+    if (idem.length > 0) {
+        hdrs[@"Idempotency-Key"] = idem;
+    }
+}
+
+static NSHTTPURLResponse *vsp_rebuilt_http_response(NSHTTPURLResponse *origResp,
+                                                    NSURL *fallbackUrl,
+                                                    NSURLRequest *origReq,
+                                                    NSData *newBody) {
+    NSMutableDictionary *hdrs = [NSMutableDictionary dictionary];
+    if ([origResp isKindOfClass:[NSHTTPURLResponse class]] && origResp.allHeaderFields) {
+        [origResp.allHeaderFields enumerateKeysAndObjectsUsingBlock:^(id k, id v, BOOL *stop) {
+            (void)stop;
+            if (![k isKindOfClass:[NSString class]]) return;
+            NSString *kl = [(NSString *)k lowercaseString];
+            if ([kl isEqualToString:@"content-encoding"] ||
+                [kl isEqualToString:@"transfer-encoding"] ||
+                [kl isEqualToString:@"content-length"]) {
+                return;
+            }
+            hdrs[k] = v;
+        }];
+    }
+    if (!hdrs[@"Content-Type"] && !hdrs[@"content-type"]) {
+        hdrs[@"Content-Type"] = @"application/json; charset=utf-8";
+    }
+    hdrs[@"Content-Length"] = [NSString stringWithFormat:@"%lu", (unsigned long)newBody.length];
+    vsp_echo_idempotency_if_needed(origReq, origResp.URL ?: fallbackUrl, hdrs);
+    return [[NSHTTPURLResponse alloc] initWithURL:origResp.URL ?: fallbackUrl
+                                       statusCode:origResp ? origResp.statusCode : 200
+                                      HTTPVersion:@"HTTP/1.1"
+                                     headerFields:hdrs];
 }
 
 static NSData *build_intercepted_response(NSURLRequest *origReq,
@@ -1348,12 +2232,24 @@ static NSData *build_intercepted_response(NSURLRequest *origReq,
                 rem -= take;
             }
         }
+    } else if (is_apphud_subscriptions_url(origUrl) || is_apphud_customers_url(origUrl)) {
+        json = build_apphud_user_json(origReq, origUrl, body);
+        hdrs[@"Content-Type"] = @"application/json; charset=utf-8";
+        vsp_echo_idempotency_if_needed(origReq, origUrl, hdrs);
+        sn_logf("APPHUD", "Serving synthetic ApphudUser (%lu bytes) for %s",
+                (unsigned long)json.length, [origUrl.absoluteString UTF8String]);
+    } else if (is_qonv_purchase_url(origUrl) || is_qonv_init_url(origUrl)) {
+        json = build_qonv_response_json(origReq, origUrl, body);
+        hdrs[@"Content-Type"] = @"application/json; charset=utf-8";
+        sn_logf("QONV", "Serving synthetic Qonversion response (%lu bytes) for %s",
+                (unsigned long)json.length, [origUrl.absoluteString UTF8String]);
     } else {
         json = sn_receipt_build_verify_json(body);
         sn_logf("VERIFY", "Serving synthetic verifyReceipt (%lu bytes) for %s",
                 (unsigned long)json.length, [origUrl.absoluteString UTF8String]);
     }
     if (!json) json = [NSData data];
+    hdrs[@"Content-Length"] = [NSString stringWithFormat:@"%lu", (unsigned long)json.length];
     if (outResp) {
         *outResp = [[NSHTTPURLResponse alloc] initWithURL:origUrl ?: [NSURL URLWithString:@"https://buy.itunes.apple.com/verifyReceipt"]
                                                statusCode:200
@@ -1361,6 +2257,75 @@ static NSData *build_intercepted_response(NSURLRequest *origReq,
                                              headerFields:hdrs];
     }
     return json;
+}
+
+static void handle_passthrough_completion(NSURLRequest *req,
+                                          NSURL *url,
+                                          NSData *reqBody,
+                                          NSData *data,
+                                          NSURLResponse *resp,
+                                          NSError *err,
+                                          NSData **outData,
+                                          NSURLResponse **outResp,
+                                          NSError **outErr) {
+    NSData *resData = data;
+    NSURLResponse *resResp = resp;
+    NSError *resErr = err;
+
+    NSHTTPURLResponse *httpResp = [resp isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)resp : nil;
+    BOOL ok2xx = (!err && httpResp && httpResp.statusCode >= 200 && httpResp.statusCode < 300);
+
+    if (is_apphud_learn_url(url)) {
+        if (ok2xx && data.length > 0) {
+            learn_apphud_from_response_data(data);
+        }
+    } else if (is_apphud_customers_url(url)) {
+        if (ok2xx) {
+            NSData *patched = patch_apphud_customers_response(data, req, url, reqBody);
+            if (patched && patched != data) {
+                resData = patched;
+                resResp = vsp_rebuilt_http_response(httpResp, url, req, patched);
+                sn_logf("APPHUD", "Patched /customers response (%lu bytes)", (unsigned long)patched.length);
+            }
+        } else {
+            os_unfair_lock_lock(&g_rcpt_lock);
+            ensure_persisted_loaded_locked();
+            BOOL active = (g_active_purchases && g_active_purchases.count > 0);
+            os_unfair_lock_unlock(&g_rcpt_lock);
+            if (active) {
+                NSHTTPURLResponse *synthResp = nil;
+                resData = build_intercepted_response(req, url, reqBody, &synthResp);
+                resResp = synthResp;
+                resErr = nil;
+            }
+        }
+    } else if (is_qonv_init_url(url)) {
+        if (ok2xx) {
+            NSData *patched = patch_qonv_init_response(data, req, url, reqBody);
+            if (patched && patched != data) {
+                resData = patched;
+                resResp = vsp_rebuilt_http_response(httpResp, url, req, patched);
+                sn_logf("QONV", "Patched /v1/user/init response (%lu bytes)", (unsigned long)patched.length);
+            }
+        } else {
+            BOOL restoreLike = qonv_request_is_restore_like(req);
+            os_unfair_lock_lock(&g_rcpt_lock);
+            ensure_persisted_loaded_locked();
+            BOOL active = (g_active_purchases && g_active_purchases.count > 0) ||
+                          (restoreLike && active_or_known_products_locked(nil).count > 0);
+            os_unfair_lock_unlock(&g_rcpt_lock);
+            if (active) {
+                NSHTTPURLResponse *synthResp = nil;
+                resData = build_intercepted_response(req, url, reqBody, &synthResp);
+                resResp = synthResp;
+                resErr = nil;
+            }
+        }
+    }
+
+    if (outData) *outData = resData;
+    if (outResp) *outResp = resResp;
+    if (outErr) *outErr = resErr;
 }
 
 static void fake_task_resume(id self, SEL _cmd) {
@@ -1533,7 +2498,7 @@ static OSStatus hook_SecTrustEvaluate(SecTrustRef trust, SecTrustResultType *res
     return orig_SecTrustEvaluate ? orig_SecTrustEvaluate(trust, result) : errSecParam;
 }
 
-static BOOL hook_SecTrustEvaluateAsyncWithError(SecTrustRef trust,
+static __attribute__((unused)) BOOL hook_SecTrustEvaluateAsyncWithError(SecTrustRef trust,
                                                 dispatch_queue_t queue,
                                                 void (^result)(SecTrustRef, bool, CFErrorRef)) {
     NSData *matchedDer = nil;
@@ -1554,6 +2519,62 @@ static BOOL hook_SecTrustEvaluateAsyncWithError(SecTrustRef trust,
         sn_logf("RECEIPT", "SecTrustEvaluateAsyncWithError reconfigured trust for synthetic cert");
     }
     return orig_SecTrustEvaluateAsyncWithError ? orig_SecTrustEvaluateAsyncWithError(trust, queue, result) : NO;
+}
+
+/* OpenSSL local receipt verification hooks (scoped to synthetic certs / PKCS#7). */
+static int (*orig_PKCS7_verify)(void *, void *, void *, void *, void *, int) = NULL;
+static int (*orig_X509_verify_cert)(void *) = NULL;
+static void *(*p_X509_STORE_CTX_get0_cert)(void *) = NULL;
+static int (*p_i2d_X509)(void *, unsigned char **) = NULL;
+static void (*p_ERR_clear_error)(void) = NULL;
+
+static int hook_PKCS7_verify(void *p7, void *certs, void *store, void *indata, void *out, int flags) {
+    int rc = orig_PKCS7_verify ? orig_PKCS7_verify(p7, certs, store, indata, out, flags) : 0;
+    if (rc == 1 || !orig_PKCS7_verify || !sn_config_get()->receipts_enabled) {
+        return rc;
+    }
+    if (p_ERR_clear_error) p_ERR_clear_error();
+    int rc2 = orig_PKCS7_verify(p7, certs, store, indata, out, flags | 0x20 /* PKCS7_NOVERIFY */ | 0x08 /* PKCS7_NOCHAIN */);
+    if (rc2 == 1) {
+        if (p_ERR_clear_error) p_ERR_clear_error();
+        sn_logf("OPENSSL", "PKCS7_verify succeeded with NOVERIFY fallback");
+        return 1;
+    }
+    return rc;
+}
+
+static int hook_X509_verify_cert(void *ctx) {
+    int rc = orig_X509_verify_cert ? orig_X509_verify_cert(ctx) : 0;
+    if (rc > 0 || !ctx || !sn_config_get()->receipts_enabled || !p_X509_STORE_CTX_get0_cert || !p_i2d_X509) {
+        return rc;
+    }
+    void *x = p_X509_STORE_CTX_get0_cert(ctx);
+    if (!x) return rc;
+    int len = p_i2d_X509(x, NULL);
+    if (len <= 0 || len > 4096) return rc;
+    unsigned char stackBuf[4096];
+    unsigned char *p = stackBuf;
+    int written = p_i2d_X509(x, &p);
+    if (written <= 0 || written > 4096) return rc;
+
+    BOOL matched = NO;
+    os_unfair_lock_lock(&g_rcpt_lock);
+    ensure_crypto_identity_locked();
+    if (g_cert_der.length == (NSUInteger)written &&
+        memcmp(g_cert_der.bytes, stackBuf, (size_t)written) == 0) {
+        matched = YES;
+    } else if (g_xcode_cert_der.length == (NSUInteger)written &&
+               memcmp(g_xcode_cert_der.bytes, stackBuf, (size_t)written) == 0) {
+        matched = YES;
+    }
+    os_unfair_lock_unlock(&g_rcpt_lock);
+
+    if (matched) {
+        if (p_ERR_clear_error) p_ERR_clear_error();
+        sn_logf("OPENSSL", "X509_verify_cert matched synthetic receipt cert");
+        return 1;
+    }
+    return rc;
 }
 
 static id make_intercepted_task(NSURLSession *session, NSURLRequest *origReq, NSURL *origUrl, NSData *reqBody,
@@ -1578,6 +2599,7 @@ static BOOL is_interesting_iap_url(NSURL *url) {
     NSString *p = [[url path] lowercaseString] ?: @"";
     NSString *s = [[url absoluteString] lowercaseString] ?: @"";
     if ([s containsString:@"adapty"] || [s containsString:@"revenuecat"] ||
+        [s containsString:@"apphud"] ||
         [s containsString:@"qonversion"] || [s containsString:@"superwall"] ||
         [s containsString:@"billing"] || [s containsString:@"validate-restore"] ||
         [s containsString:@"account-snapshot"] || [s containsString:@"receipt-ownership"] ||
@@ -1661,6 +2683,27 @@ static id hook_dataTaskWithRequest_ch(id self, SEL _cmd, NSURLRequest *req,
         log_net_req("rc_intercept", req, nil);
         return make_intercepted_task((NSURLSession *)self, req, req.URL, req.HTTPBody, completionHandler);
     }
+    if (sn_config_get()->receipts_enabled &&
+        (is_apphud_subscriptions_url(req.URL) || is_qonv_purchase_url(req.URL)) &&
+        completionHandler) {
+        log_net_req("sdk_intercept", req, nil);
+        return make_intercepted_task((NSURLSession *)self, req, req.URL, req.HTTPBody, completionHandler);
+    }
+    if (sn_config_get()->receipts_enabled && is_passthrough_patch_url(req.URL) && completionHandler) {
+        log_net_req("sdk_patch", req, nil);
+        NSMutableURLRequest *mutReq = [req mutableCopy];
+        [NSURLProtocol setProperty:@YES forKey:@"VSPHandled" inRequest:mutReq];
+        NSURL *u = req.URL;
+        NSData *reqBody = read_request_body(req, nil);
+        void (^wrapped)(NSData *, NSURLResponse *, NSError *) = ^(NSData *data, NSURLResponse *resp, NSError *err) {
+            NSData *outData = data;
+            NSURLResponse *outResp = resp;
+            NSError *outErr = err;
+            handle_passthrough_completion(mutReq, u, reqBody, data, resp, err, &outData, &outResp, &outErr);
+            completionHandler(outData, outResp, outErr);
+        };
+        return orig_dataTaskWithRequest_ch(self, _cmd, mutReq, wrapped);
+    }
     if (is_interesting_iap_url(req.URL) || is_adapty_products_url(req.URL) || is_rc_mapping_url(req.URL)) {
         log_net_req("dataTask_ch", req, nil);
         if (completionHandler) {
@@ -1718,6 +2761,12 @@ static id hook_uploadTaskWithRequest_fromData_ch(id self, SEL _cmd, NSURLRequest
         sn_logf("VERIFY", "Intercepted uploadTask verifyReceipt: %s", [req.URL.absoluteString UTF8String]);
         return make_intercepted_task((NSURLSession *)self, req, req.URL, bodyData ?: req.HTTPBody, completionHandler);
     }
+    if (sn_config_get()->receipts_enabled &&
+        (is_apphud_subscriptions_url(req.URL) || is_qonv_purchase_url(req.URL)) &&
+        completionHandler) {
+        log_net_req("sdk_upload_intercept", req, bodyData);
+        return make_intercepted_task((NSURLSession *)self, req, req.URL, bodyData ?: req.HTTPBody, completionHandler);
+    }
     if (is_interesting_iap_url(req.URL)) {
         log_net_req("upload_ch", req, bodyData);
     }
@@ -1746,10 +2795,43 @@ static NSData *hook_nsurlconn_sync(id self, SEL _cmd, NSURLRequest *req, NSURLRe
     return orig_nsurlconn_sync ? orig_nsurlconn_sync(self, _cmd, req, resp, err) : nil;
 }
 
+static NSArray<Class> *(*orig_cfg_protocolClasses)(id, SEL) = NULL;
+static NSArray<Class> *(*orig_cfcfg_protocolClasses)(id, SEL) = NULL;
+static NSURLSessionConfiguration *(*orig_defaultSessionConfig)(id, SEL) = NULL;
+static NSURLSessionConfiguration *(*orig_ephemeralSessionConfig)(id, SEL) = NULL;
+static id (*orig_sessionWithConfig)(id, SEL, NSURLSessionConfiguration *) = NULL;
+static id (*orig_sessionWithConfig_del_q)(id, SEL, NSURLSessionConfiguration *, id, NSOperationQueue *) = NULL;
+static id (*orig_local_dataTaskWithRequest)(id, SEL, NSURLRequest *) = NULL;
+
+static char kSnProtoTaskKey;
+
+static NSURLSession *vsp_passthrough_session(void) {
+    static NSURLSession *s_sess = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSURLSessionConfiguration *cfg = orig_defaultSessionConfig
+            ? orig_defaultSessionConfig([NSURLSessionConfiguration class], @selector(defaultSessionConfiguration))
+            : [NSURLSessionConfiguration defaultSessionConfiguration];
+        if (cfg) {
+            cfg.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
+            cfg.URLCache = nil;
+        }
+        s_sess = orig_sessionWithConfig
+            ? orig_sessionWithConfig([NSURLSession class], @selector(sessionWithConfiguration:), cfg)
+            : [NSURLSession sessionWithConfiguration:cfg];
+    });
+    return s_sess;
+}
+
 static BOOL should_protocol_intercept_req(NSURLRequest *req) {
     NSURL *url = req.URL;
     if (!url || !sn_config_get()->receipts_enabled) return NO;
-    return is_verify_receipt_url(url) || should_intercept_adapty_url(url) || should_intercept_rc_request(req, url, nil);
+    return is_verify_receipt_url(url) ||
+           should_intercept_adapty_url(url) ||
+           should_intercept_rc_request(req, url, nil) ||
+           is_apphud_subscriptions_url(url) ||
+           is_qonv_purchase_url(url) ||
+           is_passthrough_patch_url(url);
 }
 
 @interface VSPURLProtocol : NSURLProtocol
@@ -1778,6 +2860,65 @@ static BOOL should_protocol_intercept_req(NSURLRequest *req) {
     NSURLRequest *req = self.request;
     NSURL *url = req.URL;
     NSData *body = read_request_body(req, nil);
+
+    if (is_passthrough_patch_url(url)) {
+        NSMutableURLRequest *fwd = [req mutableCopy];
+        if (!fwd.HTTPBody && body.length > 0) {
+            fwd.HTTPBody = body;
+            fwd.HTTPBodyStream = nil;
+        }
+        [NSURLProtocol setProperty:@YES forKey:@"VSPHandled" inRequest:fwd];
+        sn_logf("VERIFY", "VSPURLProtocol passthrough %s %s body(%lu)",
+                [req.HTTPMethod ?: @"GET" UTF8String],
+                [url.absoluteString UTF8String],
+                (unsigned long)body.length);
+        NSURLSession *sess = vsp_passthrough_session();
+        NSURLSessionDataTask *task = nil;
+        if (orig_dataTaskWithRequest_ch) {
+            task = orig_dataTaskWithRequest_ch(sess, @selector(dataTaskWithRequest:completionHandler:), fwd,
+                                               ^(NSData *data, NSURLResponse *resp, NSError *err) {
+                objc_setAssociatedObject(self, &kSnProtoTaskKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                NSData *outData = data;
+                NSURLResponse *outResp = resp;
+                NSError *outErr = err;
+                handle_passthrough_completion(fwd, url, body, data, resp, err, &outData, &outResp, &outErr);
+                if (outErr) {
+                    [self.client URLProtocol:self didFailWithError:outErr];
+                    return;
+                }
+                if (outResp) {
+                    [self.client URLProtocol:self didReceiveResponse:outResp cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+                }
+                if (outData.length > 0) {
+                    [self.client URLProtocol:self didLoadData:outData];
+                }
+                [self.client URLProtocolDidFinishLoading:self];
+            });
+        } else {
+            task = [sess dataTaskWithRequest:fwd completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+                objc_setAssociatedObject(self, &kSnProtoTaskKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                NSData *outData = data;
+                NSURLResponse *outResp = resp;
+                NSError *outErr = err;
+                handle_passthrough_completion(fwd, url, body, data, resp, err, &outData, &outResp, &outErr);
+                if (outErr) {
+                    [self.client URLProtocol:self didFailWithError:outErr];
+                    return;
+                }
+                if (outResp) {
+                    [self.client URLProtocol:self didReceiveResponse:outResp cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+                }
+                if (outData.length > 0) {
+                    [self.client URLProtocol:self didLoadData:outData];
+                }
+                [self.client URLProtocolDidFinishLoading:self];
+            }];
+        }
+        objc_setAssociatedObject(self, &kSnProtoTaskKey, task, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [task resume];
+        return;
+    }
+
     sn_logf("VERIFY", "VSPURLProtocol intercepted %s %s body(%lu)",
             [req.HTTPMethod ?: @"GET" UTF8String],
             [url.absoluteString UTF8String],
@@ -1790,17 +2931,14 @@ static BOOL should_protocol_intercept_req(NSURLRequest *req) {
 }
 
 - (void)stopLoading {
+    NSURLSessionDataTask *task = objc_getAssociatedObject(self, &kSnProtoTaskKey);
+    if (task) {
+        [task cancel];
+        objc_setAssociatedObject(self, &kSnProtoTaskKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
 }
 
 @end
-
-static NSArray<Class> *(*orig_cfg_protocolClasses)(id, SEL) = NULL;
-static NSArray<Class> *(*orig_cfcfg_protocolClasses)(id, SEL) = NULL;
-static NSURLSessionConfiguration *(*orig_defaultSessionConfig)(id, SEL) = NULL;
-static NSURLSessionConfiguration *(*orig_ephemeralSessionConfig)(id, SEL) = NULL;
-static id (*orig_sessionWithConfig)(id, SEL, NSURLSessionConfiguration *) = NULL;
-static id (*orig_sessionWithConfig_del_q)(id, SEL, NSURLSessionConfiguration *, id, NSOperationQueue *) = NULL;
-static id (*orig_local_dataTaskWithRequest)(id, SEL, NSURLRequest *) = NULL;
 
 static NSArray<Class> *prepend_vsp_protocol(NSArray<Class> *existing) {
     Class proto = [VSPURLProtocol class];
@@ -1981,18 +3119,38 @@ void sn_receipt_install_hooks(void) {
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
     orig_SecTrustEvaluate = (OSStatus (*)(SecTrustRef, SecTrustResultType *))dlsym(RTLD_DEFAULT, "SecTrustEvaluate");
 #pragma clang diagnostic pop
-    sn_rebind_pair_t trustPairs[] = {
-        { "SecTrustEvaluateWithError", (void *)orig_SecTrustEvaluateWithError, (void *)hook_SecTrustEvaluateWithError },
-        { "SecTrustEvaluate", (void *)orig_SecTrustEvaluate, (void *)hook_SecTrustEvaluate },
-    };
-    sn_rebind_app_images(trustPairs, sizeof(trustPairs) / sizeof(trustPairs[0]), sn_self_image_base());
+    orig_PKCS7_verify = (int (*)(void *, void *, void *, void *, void *, int))dlsym(RTLD_DEFAULT, "PKCS7_verify");
+    orig_X509_verify_cert = (int (*)(void *))dlsym(RTLD_DEFAULT, "X509_verify_cert");
+    p_X509_STORE_CTX_get0_cert = (void *(*)(void *))dlsym(RTLD_DEFAULT, "X509_STORE_CTX_get0_cert");
+    p_i2d_X509 = (int (*)(void *, unsigned char **))dlsym(RTLD_DEFAULT, "i2d_X509");
+    p_ERR_clear_error = (void (*)(void))dlsym(RTLD_DEFAULT, "ERR_clear_error");
 
+    sn_rebind_pair_t trustPairs[4];
+    size_t trustCnt = 0;
+    if (orig_SecTrustEvaluateWithError) {
+        trustPairs[trustCnt++] = (sn_rebind_pair_t){ "SecTrustEvaluateWithError", (void *)orig_SecTrustEvaluateWithError, (void *)hook_SecTrustEvaluateWithError };
+    }
+    if (orig_SecTrustEvaluate) {
+        trustPairs[trustCnt++] = (sn_rebind_pair_t){ "SecTrustEvaluate", (void *)orig_SecTrustEvaluate, (void *)hook_SecTrustEvaluate };
+    }
+    if (orig_PKCS7_verify) {
+        trustPairs[trustCnt++] = (sn_rebind_pair_t){ "PKCS7_verify", (void *)orig_PKCS7_verify, (void *)hook_PKCS7_verify };
+    }
+    if (orig_X509_verify_cert) {
+        trustPairs[trustCnt++] = (sn_rebind_pair_t){ "X509_verify_cert", (void *)orig_X509_verify_cert, (void *)hook_X509_verify_cert };
+    }
+    if (trustCnt > 0) {
+        sn_rebind_app_images(trustPairs, trustCnt, sn_self_image_base());
+    }
+
+#ifndef VSP_JAILED
     void *ek = dlopen("/var/jb/usr/lib/libellekit.dylib", RTLD_LAZY);
     void (*hookfn)(void *, void *, void **) = ek ? (void (*)(void *, void *, void **))dlsym(ek, "MSHookFunction") : NULL;
     void *secAsync = dlsym(RTLD_DEFAULT, "SecTrustEvaluateAsyncWithError");
     if (hookfn && secAsync) {
         hookfn(secAsync, (void *)hook_SecTrustEvaluateAsyncWithError, (void **)&orig_SecTrustEvaluateAsyncWithError);
     }
+#endif
 
     Class cfgCls = [NSURLSessionConfiguration class];
     sn_swizzle_class(cfgCls, @selector(defaultSessionConfiguration),
@@ -2043,3 +3201,74 @@ void sn_receipt_install_hooks(void) {
                      (IMP)hook_nsurlconn_sync, (IMP *)&orig_nsurlconn_sync);
 #pragma clang diagnostic pop
 }
+
+#ifdef VSP_UNIT_TEST
+void vsp_test_reset_state(void) {
+    os_unfair_lock_lock(&g_rcpt_lock);
+    g_persisted_loaded = true;
+    g_purchased_products = [NSMutableOrderedSet orderedSet];
+    g_active_purchases = [NSMutableOrderedSet orderedSet];
+    g_product_subs = [NSMutableDictionary dictionary];
+    g_product_txids = [NSMutableDictionary dictionary];
+    g_adapty_access_levels = [NSMutableDictionary dictionary];
+    g_rc_entitlements_by_product = [NSMutableDictionary dictionary];
+    g_apphud_user_id = nil;
+    g_apphud_internal_id = nil;
+    g_apphud_group_by_product = [NSMutableDictionary dictionary];
+    g_apphud_cached_paywalls = nil;
+    g_apphud_cached_placements = nil;
+    g_apphud_cached_currency = nil;
+    g_qonv_uid = nil;
+    g_qonv_store_to_qid = [NSMutableDictionary dictionary];
+    g_qonv_qid_to_entitlements = [NSMutableDictionary dictionary];
+    g_qonv_cached_products = nil;
+    g_qonv_cached_user_products = nil;
+    g_qonv_cached_offerings = nil;
+    g_qonv_cached_products_permissions = nil;
+    [[NSFileManager defaultManager] removeItemAtURL:persisted_purchases_url() error:nil];
+    os_unfair_lock_unlock(&g_rcpt_lock);
+}
+
+uint32_t vsp_test_url_flags(NSURL *url) {
+    uint32_t f = 0;
+    if (is_apphud_subscriptions_url(url)) f |= (1U << 0);
+    if (is_apphud_customers_url(url)) f |= (1U << 1);
+    if (is_apphud_learn_url(url)) f |= (1U << 2);
+    if (is_qonv_init_url(url)) f |= (1U << 3);
+    if (is_qonv_purchase_url(url)) f |= (1U << 4);
+    if (is_passthrough_patch_url(url)) f |= (1U << 5);
+    return f;
+}
+
+void vsp_test_learn_apphud(NSData *data) {
+    learn_apphud_from_response_data(data);
+}
+
+NSData *vsp_test_build_apphud_json(NSURLRequest *req, NSURL *url, NSData *body) {
+    return build_apphud_user_json(req, url, body);
+}
+
+NSData *vsp_test_patch_apphud_customers(NSData *origData, NSURLRequest *req, NSURL *url, NSData *body) {
+    return patch_apphud_customers_response(origData, req, url, body);
+}
+
+NSData *vsp_test_build_qonv_json(NSURLRequest *req, NSURL *url, NSData *body) {
+    return build_qonv_response_json(req, url, body);
+}
+
+NSData *vsp_test_patch_qonv_init(NSData *origData, NSURLRequest *req, NSURL *url, NSData *body) {
+    return patch_qonv_init_response(origData, req, url, body);
+}
+
+NSData *vsp_test_build_intercepted_resp(NSURLRequest *req, NSURL *url, NSData *body, NSHTTPURLResponse **outResp) {
+    return build_intercepted_response(req, url, body, outResp);
+}
+
+NSHTTPURLResponse *vsp_test_rebuilt_resp(NSHTTPURLResponse *origResp, NSURL *url, NSURLRequest *req, NSData *newBody) {
+    return vsp_rebuilt_http_response(origResp, url, req, newBody);
+}
+
+NSString *vsp_test_generate_app_tx_jws(void) {
+    return sn_receipt_generate_app_transaction_jws();
+}
+#endif

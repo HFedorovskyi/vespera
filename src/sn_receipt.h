@@ -25,6 +25,8 @@ NSString *sn_receipt_generate_jws_with_token(NSString *productId,
                                              BOOL isSubscription,
                                              NSString *appAccountToken);
 
+NSString *sn_receipt_generate_app_transaction_jws(void);
+
 NSData *sn_receipt_build_verify_json(NSData *requestBody);
 
 void sn_receipt_install_hooks(void);

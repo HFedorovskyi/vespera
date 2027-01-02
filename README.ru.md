@@ -19,15 +19,15 @@
   <sub>Rootless iOS 15–18 &nbsp;·&nbsp; <code>iphoneos-arm64</code> &nbsp;·&nbsp; ElleKit / Dopamine &nbsp;·&nbsp; <code>me.fedorovskyi.vespera</code></sub>
 </p>
 
-**Vespera** — open-source rootless твик для iOS 15–18, локально эмулирующий **StoreKit 1**, **StoreKit 2**, чеки **PKCS#7** и клиентские SDK покупок.
+**Vespera** — open-source rootless твик для iOS 15–18 (плюс автономная сборка `VesperaJailed.dylib` без джейлбрейка), локально эмулирующий **StoreKit 1**, **StoreKit 2**, чеки **PKCS#7**, проверку **OpenSSL** и клиентские SDK покупок.
 
 ## Возможности (`Настройки → Vespera`)
 
-- **StoreKit 1 и StoreKit 2** — локальная обработка запросов продуктов, очередей покупок и XPC/JWS транзакций StoreKit 2.
-- **Локальный PKCS#7 и `verifyReceipt`** — генерация DER-чеков (`PKCS#7 SignedData`) с самоподписанными сертификатами ECDSA P-256 и перехват локальной валидации / клиентских SDK покупок.
-- **Выборочный или глобальный режим** — выбор конкретных приложений в **Target Applications** или **Global Mode**.
-- **Дополнительные опции** — `0.00 Price Display`, `Sideloaded Products Fix`, `Stealth Mode`, `Debug Logging`.
-- **Сохранение покупок** — сохранение активных покупок и подписок внутри контейнера приложения между перезапусками.
+- **StoreKit 1 и StoreKit 2** — локальная обработка запросов продуктов, очередей покупок и XPC/JWS транзакций StoreKit 2 (включая `AppTransaction`) с защитой `@try`/`@catch`.
+- **Локальный PKCS#7, `verifyReceipt` и OpenSSL** — генерация DER-чеков (`PKCS#7 SignedData`) с самоподписанными сертификатами ECDSA P-256, хуки `SecTrust` / `OpenSSL` (`PKCS7_verify` / `X509_verify_cert`) и эмуляция ответов `RevenueCat`, `Adapty`, `Apphud`, `Qonversion`, `Glassfy`, `Superwall` и `Purchasely`.
+- **Поиск и настройки по приложениям** — поиск в **Target Applications**, индивидуальные оверрайды на приложение или **Global Mode**.
+- **Опции и восстановление** — `0.00 Price Display`, `Sideloaded Products Fix`, `Stealth Mode`, `Debug Logging`, авто-защита от краш-лупов при старте (**Crash-Loop Guard**) и сброс данных в разделе **Maintenance**.
+- **Сохранение и Sideload** — сохранение активных покупок и подписок внутри контейнера приложения между перезапусками, а также сборка `VesperaJailed.dylib` (`Documents/vespera_jailed.plist`) для вшивания в IPA.
 
 ## Требования
 
@@ -40,8 +40,9 @@
 Сборка и запуск тестов напрямую на устройстве или с iOS SDK:
 
 ```bash
-bash scripts/build.sh 1.0.26 test   # Сборка и запуск C99 ASN.1 юнит-тестов
-bash scripts/build.sh 1.0.26 deb    # Тесты, сборка dylib + prefs и упаковка .deb
+bash scripts/build.sh 1.1.0 test    # Сборка и запуск C99 ASN.1 юнит-тестов
+bash scripts/build.sh 1.1.0 deb     # Тесты, сборка dylib + prefs и упаковка .deb
+bash scripts/build.sh 1.1.0 jailed  # Автономный VesperaJailed.dylib для вшивания в IPA
 ```
 
 ## Лицензия

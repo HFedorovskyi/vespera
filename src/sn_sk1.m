@@ -148,7 +148,12 @@ static void dispatch_updated_transactions(SKPaymentQueue *queue, NSArray<SKPayme
         if ([obs respondsToSelector:@selector(paymentQueue:updatedTransactions:)]) {
             sn_logf("SK1", "Delivering %lu synth tx(s) to %s",
                     (unsigned long)txs.count, object_getClassName(obs));
-            [obs paymentQueue:queue updatedTransactions:txs];
+            @try {
+                [obs paymentQueue:queue updatedTransactions:txs];
+            } @catch (NSException *ex) {
+                sn_logf("SK1", "updatedTransactions exception in %s: %s",
+                        object_getClassName(obs), [[ex reason] UTF8String] ?: "unknown");
+            }
         }
     }
 }
@@ -204,7 +209,12 @@ static void perform_restore(SKPaymentQueue *q) {
         NSArray<id<SKPaymentTransactionObserver>> *obsList = snapshot_observers();
         for (id<SKPaymentTransactionObserver> obs in obsList) {
             if ([obs respondsToSelector:@selector(paymentQueueRestoreCompletedTransactionsFinished:)]) {
-                [obs paymentQueueRestoreCompletedTransactionsFinished:q];
+                @try {
+                    [obs paymentQueueRestoreCompletedTransactionsFinished:q];
+                } @catch (NSException *ex) {
+                    sn_logf("SK1", "restoreFinished exception in %s: %s",
+                            object_getClassName(obs), [[ex reason] UTF8String] ?: "unknown");
+                }
             }
         }
     });

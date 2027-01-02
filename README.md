@@ -19,15 +19,15 @@
   <sub>Rootless iOS 15–18 &nbsp;·&nbsp; <code>iphoneos-arm64</code> &nbsp;·&nbsp; ElleKit / Dopamine &nbsp;·&nbsp; <code>me.fedorovskyi.vespera</code></sub>
 </p>
 
-**Vespera** is an open-source rootless iOS tweak for testing and simulating in-app purchases locally across **StoreKit 1**, **StoreKit 2**, local **PKCS#7** receipts, and common client purchase SDKs.
+**Vespera** is an open-source rootless iOS tweak (with a standalone non-jailbroken `VesperaJailed.dylib` target) for testing and simulating in-app purchases locally across **StoreKit 1**, **StoreKit 2**, local **PKCS#7** receipts, **OpenSSL** validation, and common client purchase SDKs.
 
 ## Features (`Settings → Vespera`)
 
-- **StoreKit 1 & StoreKit 2** — Intercepts product requests, purchase queues, and StoreKit 2 XPC/JWS transactions locally.
-- **Local PKCS#7 & `verifyReceipt`** — Generates self-signed ECDSA P-256 certificates and DER-encoded receipts (`PKCS#7 SignedData`) plus `verifyReceipt` and client purchase-SDK response handling.
-- **Per-App or Global Scope** — Pick individual apps in **Target Applications** or enable **Global Mode**.
-- **Optional Toggles** — `0.00 Price Display`, `Sideloaded Products Fix`, `Stealth Mode`, and `Debug Logging`.
-- **Persistence** — Saves simulated purchases and subscription entitlements per app container across relaunches.
+- **StoreKit 1 & StoreKit 2** — Intercepts product requests, purchase queues, and StoreKit 2 XPC/JWS transactions (including `AppTransaction` fallback) with `@try`/`@catch` guard hardening.
+- **Local PKCS#7, `verifyReceipt` & OpenSSL** — Generates self-signed ECDSA P-256 certificates and DER-encoded receipts (`PKCS#7 SignedData`), hooks `SecTrust` / `OpenSSL` (`PKCS7_verify` / `X509_verify_cert`), and handles `RevenueCat`, `Adapty`, `Apphud`, `Qonversion`, `Glassfy`, `Superwall`, and `Purchasely` responses.
+- **Per-App Overrides & Search** — Filter installed apps in **Target Applications**, configure per-app overrides, or enable **Global Mode**.
+- **Optional Toggles & Recovery** — `0.00 Price Display`, `Sideloaded Products Fix`, `Stealth Mode`, `Debug Logging`, automatic startup **Crash-Loop Guard**, and one-tap **Maintenance** data reset.
+- **Persistence & Sideload Support** — Saves simulated purchases and subscription entitlements per app container across relaunches, or builds standalone `VesperaJailed.dylib` (`Documents/vespera_jailed.plist`) for IPA injection.
 
 ## Requirements
 
@@ -49,8 +49,9 @@
 Build and run tests directly on device or with an iOS SDK toolchain:
 
 ```bash
-bash scripts/build.sh 1.0.26 test   # Build and run C99 ASN.1 unit tests
-bash scripts/build.sh 1.0.26 deb    # Run tests, compile dylib + prefs, and build .deb
+bash scripts/build.sh 1.1.0 test    # Build and run C99 ASN.1 unit tests
+bash scripts/build.sh 1.1.0 deb     # Run tests, compile dylib + prefs, and build .deb
+bash scripts/build.sh 1.1.0 jailed  # Build standalone VesperaJailed.dylib for IPA sideloading
 ```
 
 ## License

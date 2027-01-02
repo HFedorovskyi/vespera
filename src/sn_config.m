@@ -25,6 +25,7 @@ static sn_prefs_t g_prefs = {
 };
 
 static NSArray<NSString *> *g_enabled_apps = nil;
+static double g_pending_reset_ts = 0.0;
 static os_unfair_lock g_log_lock = OS_UNFAIR_LOCK_INIT;
 static char g_log_path[512] = {0};
 
@@ -48,12 +49,53 @@ static bool read_bool(NSDictionary *d, NSString *key, bool def) {
     return [v boolValue];
 }
 
+static NSString *storekit_support_dir(void) {
+    NSArray<NSString *> *dirs = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES);
+    NSString *base = dirs.firstObject ?: NSTemporaryDirectory();
+    NSString *dir = [base stringByAppendingPathComponent:@"StoreKit"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    return dir;
+}
+
+static NSString *guard_plist_path(void) {
+    return [storekit_support_dir() stringByAppendingPathComponent:@"vsp_guard.plist"];
+}
+
+#ifndef VSP_JAILED
 static id read_cfpref_val(CFStringRef key) {
     CFPropertyListRef pl = CFPreferencesCopyAppValue(key, CFSTR(SN_PREFS_ID));
     return pl ? (__bridge_transfer id)pl : nil;
 }
+#endif
+
+static double read_double(NSDictionary *d, NSString *key, double def) {
+    id v = d[key];
+    if (!v || ![v respondsToSelector:@selector(doubleValue)]) return def;
+    return [v doubleValue];
+}
 
 void sn_config_reload(void) {
+#ifdef VSP_JAILED
+    NSDictionary *d = nil;
+    NSArray<NSString *> *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+    if (docs.firstObject) {
+        NSString *jp = [docs.firstObject stringByAppendingPathComponent:@"vespera_jailed.plist"];
+        d = [NSDictionary dictionaryWithContentsOfFile:jp];
+    }
+    if (!d) d = @{};
+
+    g_prefs.enabled = read_bool(d, @"enabled", true);
+    g_prefs.global_mode = true;
+    g_prefs.sk1_enabled = read_bool(d, @"sk1Enabled", true);
+    g_prefs.sk2_enabled = read_bool(d, @"sk2Enabled", true);
+    g_prefs.receipts_enabled = read_bool(d, @"receiptsEnabled", true);
+    g_prefs.zero_price = read_bool(d, @"zeroPrice", false);
+    g_prefs.sideload_fix = read_bool(d, @"sideloadFix", false);
+    g_prefs.stealth_mode = read_bool(d, @"stealthMode", true);
+    g_prefs.debug_log = read_bool(d, @"debugLog", false);
+    g_pending_reset_ts = read_double(d, @"resetAllTs", 0.0);
+    g_enabled_apps = @[];
+#else
     NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:@SN_PREFS_PATH];
     if (!d) {
         d = [NSDictionary dictionaryWithContentsOfFile:@SN_PREFS_FALLBACK_PATH];
@@ -64,7 +106,8 @@ void sn_config_reload(void) {
         CFStringRef keys[] = {
             CFSTR("enabled"), CFSTR("globalMode"), CFSTR("sk1Enabled"),
             CFSTR("sk2Enabled"), CFSTR("receiptsEnabled"), CFSTR("zeroPrice"),
-            CFSTR("sideloadFix"), CFSTR("stealthMode"), CFSTR("debugLog"), CFSTR("apps")
+            CFSTR("sideloadFix"), CFSTR("stealthMode"), CFSTR("debugLog"),
+            CFSTR("apps"), CFSTR("appOverrides"), CFSTR("resetAllTs"), CFSTR("resetApps")
         };
         for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
             id v = read_cfpref_val(keys[i]);
@@ -84,6 +127,28 @@ void sn_config_reload(void) {
     g_prefs.stealth_mode = read_bool(d, @"stealthMode", true);
     g_prefs.debug_log = read_bool(d, @"debugLog", false);
 
+    NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
+    id overrides = d[@"appOverrides"];
+    if (bid.length > 0 && [overrides isKindOfClass:[NSDictionary class]]) {
+        id ov = ((NSDictionary *)overrides)[bid];
+        if ([ov isKindOfClass:[NSDictionary class]] && read_bool((NSDictionary *)ov, @"customEnabled", false)) {
+            g_prefs.sk1_enabled = read_bool((NSDictionary *)ov, @"sk1Enabled", g_prefs.sk1_enabled);
+            g_prefs.sk2_enabled = read_bool((NSDictionary *)ov, @"sk2Enabled", g_prefs.sk2_enabled);
+            g_prefs.receipts_enabled = read_bool((NSDictionary *)ov, @"receiptsEnabled", g_prefs.receipts_enabled);
+            g_prefs.zero_price = read_bool((NSDictionary *)ov, @"zeroPrice", g_prefs.zero_price);
+            g_prefs.sideload_fix = read_bool((NSDictionary *)ov, @"sideloadFix", g_prefs.sideload_fix);
+            g_prefs.stealth_mode = read_bool((NSDictionary *)ov, @"stealthMode", g_prefs.stealth_mode);
+        }
+    }
+
+    double resetTs = read_double(d, @"resetAllTs", 0.0);
+    id resetApps = d[@"resetApps"];
+    if (bid.length > 0 && [resetApps isKindOfClass:[NSDictionary class]]) {
+        double appReset = read_double((NSDictionary *)resetApps, bid, 0.0);
+        if (appReset > resetTs) resetTs = appReset;
+    }
+    g_pending_reset_ts = resetTs;
+
     if (access("/tmp/vespera_debug.enable", F_OK) == 0) {
         g_prefs.debug_log = true;
     }
@@ -94,10 +159,85 @@ void sn_config_reload(void) {
     } else {
         g_enabled_apps = @[];
     }
+#endif
 }
 
 const sn_prefs_t *sn_config_get(void) {
     return &g_prefs;
+}
+
+void sn_config_apply_pending_resets(void) {
+    if (g_pending_reset_ts <= 0.0) return;
+    NSString *gp = guard_plist_path();
+    NSDictionary *cur = [NSDictionary dictionaryWithContentsOfFile:gp];
+    double lastReset = [cur isKindOfClass:[NSDictionary class]] ? read_double(cur, @"lastResetTs", 0.0) : 0.0;
+    if (g_pending_reset_ts <= lastReset) return;
+
+    NSString *dir = storekit_support_dir();
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm removeItemAtPath:[dir stringByAppendingPathComponent:@"vsp_purchases.plist"] error:nil];
+    [fm removeItemAtPath:[dir stringByAppendingPathComponent:@"vsp_receipt"] error:nil];
+
+    NSDictionary *updated = @{
+        @"pending": @NO,
+        @"strikes": @0,
+        @"ts": @([[NSDate date] timeIntervalSince1970]),
+        @"lastResetTs": @(g_pending_reset_ts),
+    };
+    [updated writeToFile:gp atomically:YES];
+    sn_logf("GUARD", "Applied pending purchase & guard reset (ts=%.0f)", g_pending_reset_ts);
+}
+
+bool sn_config_begin_launch_guard(void) {
+    sn_config_apply_pending_resets();
+
+    NSString *gp = guard_plist_path();
+    NSDictionary *cur = [NSDictionary dictionaryWithContentsOfFile:gp];
+    double now = [[NSDate date] timeIntervalSince1970];
+    double lastReset = [cur isKindOfClass:[NSDictionary class]] ? read_double(cur, @"lastResetTs", 0.0) : 0.0;
+    int strikes = 0;
+    if ([cur isKindOfClass:[NSDictionary class]]) {
+        BOOL pending = read_bool(cur, @"pending", false);
+        double ts = read_double(cur, @"ts", 0.0);
+        int prevStrikes = [cur[@"strikes"] respondsToSelector:@selector(intValue)] ? [cur[@"strikes"] intValue] : 0;
+        if (ts > 0.0 && (now - ts) < 86400.0) {
+            strikes = pending ? (prevStrikes + 1) : prevStrikes;
+        } else {
+            strikes = 0;
+        }
+    }
+
+    NSDictionary *next = @{
+        @"pending": @YES,
+        @"strikes": @(strikes),
+        @"ts": @(now),
+        @"lastResetTs": @(lastReset),
+    };
+    [next writeToFile:gp atomically:YES];
+
+    if (strikes >= 3) {
+        sn_logf("GUARD", "Auto-paused after %d crash strikes", strikes);
+        return false;
+    }
+    if (strikes == 2) {
+        g_prefs.sk2_enabled = false;
+        g_prefs.receipts_enabled = false;
+        sn_logf("GUARD", "Stepping down to SK1-only after 2 strikes");
+    }
+    return true;
+}
+
+void sn_config_mark_launch_stable(void) {
+    NSString *gp = guard_plist_path();
+    NSDictionary *cur = [NSDictionary dictionaryWithContentsOfFile:gp];
+    double lastReset = [cur isKindOfClass:[NSDictionary class]] ? read_double(cur, @"lastResetTs", 0.0) : 0.0;
+    NSDictionary *next = @{
+        @"pending": @NO,
+        @"strikes": @0,
+        @"ts": @([[NSDate date] timeIntervalSince1970]),
+        @"lastResetTs": @(lastReset),
+    };
+    [next writeToFile:gp atomically:YES];
 }
 
 bool sn_config_should_activate_for_current_process(void) {
@@ -116,6 +256,9 @@ bool sn_config_should_activate_for_current_process(void) {
 
     sn_config_reload();
 
+#ifdef VSP_JAILED
+    return g_prefs.enabled;
+#else
     if (access("/tmp/vespera_force_all", F_OK) == 0) return true;
     if (!g_prefs.enabled) return false;
     if (g_prefs.global_mode) return true;
@@ -134,6 +277,7 @@ bool sn_config_should_activate_for_current_process(void) {
         }
     }
     return false;
+#endif
 }
 
 void sn_logf(const char *tag, const char *fmt, ...) {

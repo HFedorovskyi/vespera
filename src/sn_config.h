@@ -26,6 +26,10 @@ const sn_prefs_t *sn_config_get(void);
 bool sn_config_should_activate_for_current_process(void);
 void sn_config_reload(void);
 
+bool sn_config_begin_launch_guard(void);
+void sn_config_mark_launch_stable(void);
+void sn_config_apply_pending_resets(void);
+
 void sn_logf(const char *tag, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 
 bool sn_swizzle_instance(Class cls, SEL sel, IMP repl, IMP *out_orig);

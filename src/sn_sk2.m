@@ -15,9 +15,11 @@ static id (*orig_storeKitService)(id, SEL, id) = NULL;
 static id (*orig_productService)(id, SEL, id) = NULL;
 static id (*orig_txCacheService)(id, SEL, id) = NULL;
 static id (*orig_subCacheService)(id, SEL, id) = NULL;
+static id (*orig_appTxCacheService)(id, SEL, id) = NULL;
 
 static void (*orig_proxy_processPayment)(id, SEL, NSDictionary *, NSDictionary *, id, void (^)(NSDictionary *, NSError *)) = NULL;
 static void (*orig_proxy_finishPayment)(id, SEL, NSString *, void (^)(NSError *)) = NULL;
+static void (*orig_proxy_appTransaction)(id, SEL, NSDictionary *, BOOL, void (^)(NSString *, NSError *)) = NULL;
 static void (*orig_proxy_execTxQuery)(id, SEL, NSData *, id, BOOL, void (^)(NSError *)) = NULL;
 static void (*orig_proxy_enumCurrentReceipts)(id, SEL, NSDictionary *, NSString *, id, BOOL, void (^)(NSError *)) = NULL;
 static void (*orig_proxy_enumStatuses)(id, SEL, NSDictionary *, id, BOOL, void (^)(NSError *)) = NULL;
@@ -127,17 +129,17 @@ static void log_storekit_oslog(const char *kind, void *dso, os_log_type_t type, 
     in_oslog = false;
 }
 
-static void hook_os_log_impl(void *dso, os_log_t log, os_log_type_t type, const char *fmt, uint8_t *buf, uint32_t size) {
+static __attribute__((unused)) void hook_os_log_impl(void *dso, os_log_t log, os_log_type_t type, const char *fmt, uint8_t *buf, uint32_t size) {
     log_storekit_oslog("info", dso, type, fmt, buf, size);
     if (orig_os_log_impl) orig_os_log_impl(dso, log, type, fmt, buf, size);
 }
 
-static void hook_os_log_error_impl(void *dso, os_log_t log, os_log_type_t type, const char *fmt, uint8_t *buf, uint32_t size) {
+static __attribute__((unused)) void hook_os_log_error_impl(void *dso, os_log_t log, os_log_type_t type, const char *fmt, uint8_t *buf, uint32_t size) {
     log_storekit_oslog("err", dso, type, fmt, buf, size);
     if (orig_os_log_error_impl) orig_os_log_error_impl(dso, log, type, fmt, buf, size);
 }
 
-static sn_swift_boxpair_t hook_swift_allocError(const void *type, const void *witness, void *val, bool isTake) {
+static __attribute__((unused)) sn_swift_boxpair_t hook_swift_allocError(const void *type, const void *witness, void *val, bool isTake) {
     static __thread bool in_sw = false;
     if (!in_sw && g_trace_errors && sn_config_get()->debug_log &&
         atomic_load(&g_trace_swerr_left) > 0) {
@@ -264,7 +266,11 @@ static void hook_proxy_processPayment(id self, SEL _cmd, NSDictionary *payment, 
                     [pid UTF8String], isSub ? 1 : 0, [txId UTF8String], (unsigned long)jws.length);
             if (reply) {
                 dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-                    reply(res, nil);
+                    @try {
+                        reply(res, nil);
+                    } @catch (NSException *ex) {
+                        sn_logf("SK2", "processPayment reply exception: %s", [[ex reason] UTF8String] ?: "unknown");
+                    }
                 });
             }
             return;
@@ -288,7 +294,13 @@ static void hook_proxy_processPayment(id self, SEL _cmd, NSDictionary *payment, 
 static void hook_proxy_finishPayment(id self, SEL _cmd, NSString *identifier, void (^reply)(NSError *)) {
     sn_logf("SK2", "finishPaymentWithIdentifier: %s", identifier ? [identifier UTF8String] : "(nil)");
     if (sn_config_get()->sk2_enabled && is_synth_txid(identifier)) {
-        if (reply) reply(nil);
+        if (reply) {
+            @try {
+                reply(nil);
+            } @catch (NSException *ex) {
+                sn_logf("SK2", "finishPayment reply exception: %s", [[ex reason] UTF8String] ?: "unknown");
+            }
+        }
         return;
     }
     if (orig_proxy_finishPayment) {
@@ -309,7 +321,13 @@ static void hook_proxy_xcodeCerts(id self, SEL _cmd, void (^reply)(NSArray<NSDat
         NSData *cert = sn_receipt_xcode_cert_der();
         if (cert.length > 0) {
             sn_logf("SK2", "Serving synthetic XcodeTest anchor cert (%lu bytes)", (unsigned long)cert.length);
-            if (reply) reply(@[cert], nil);
+            if (reply) {
+                @try {
+                    reply(@[cert], nil);
+                } @catch (NSException *ex) {
+                    sn_logf("SK2", "xcodeCerts reply exception: %s", [[ex reason] UTF8String] ?: "unknown");
+                }
+            }
             return;
         }
     }
@@ -368,6 +386,38 @@ static void hook_proxy_enumCurrentReceipts(id self, SEL _cmd, NSDictionary *clie
     sn_logf("SK2", "enumerateCurrentReceipts pid=%s skip=%d recv=%s",
             pid ? [pid UTF8String] : "(all)", skipSync ? 1 : 0, receiver ? object_getClassName(receiver) : "nil");
     if (orig_proxy_enumCurrentReceipts) orig_proxy_enumCurrentReceipts(self, _cmd, client, pid, receiver, skipSync, reply);
+}
+
+static void hook_proxy_appTransaction(id self, SEL _cmd, NSDictionary *client, BOOL ignoreCache,
+                                      void (^reply)(NSString *, NSError *)) {
+    void (^wrapped)(NSString *, NSError *) = ^(NSString *jws, NSError *err) {
+        if (sn_config_get()->sk2_enabled && (err != nil || jws.length == 0)) {
+            NSString *synth = sn_receipt_generate_app_transaction_jws();
+            if (synth.length > 0) {
+                sn_logf("SK2", "Serving synthetic AppTransaction JWS (%lu bytes)", (unsigned long)synth.length);
+                if (reply) {
+                    @try {
+                        reply(synth, nil);
+                    } @catch (NSException *ex) {
+                        sn_logf("SK2", "appTransaction reply exception: %s", [[ex reason] UTF8String] ?: "unknown");
+                    }
+                }
+                return;
+            }
+        }
+        if (reply) {
+            @try {
+                reply(jws, err);
+            } @catch (NSException *ex) {
+                sn_logf("SK2", "appTransaction orig reply exception: %s", [[ex reason] UTF8String] ?: "unknown");
+            }
+        }
+    };
+    if (orig_proxy_appTransaction) {
+        orig_proxy_appTransaction(self, _cmd, client, ignoreCache, wrapped);
+    } else if (reply) {
+        wrapped(nil, [NSError errorWithDomain:@"SKErrorDomain" code:0 userInfo:nil]);
+    }
 }
 
 static void hook_proxy_enumStatuses(id self, SEL _cmd, NSDictionary *client, id receiver,
@@ -431,6 +481,10 @@ static void ensure_xpc_proxy_hooked(id proxy) {
                         (IMP)hook_proxy_enumCurrentReceipts,
                         (IMP *)&orig_proxy_enumCurrentReceipts);
     sn_swizzle_instance(pCls,
+                        sel_registerName("appTransactionForClient:ignoreCache:reply:"),
+                        (IMP)hook_proxy_appTransaction,
+                        (IMP *)&orig_proxy_appTransaction);
+    sn_swizzle_instance(pCls,
                         sel_registerName("enumerateSubscriptionStatusesForClient:withReceiver:skipStatusSync:reply:"),
                         (IMP)hook_proxy_enumStatuses,
                         (IMP *)&orig_proxy_enumStatuses);
@@ -457,6 +511,12 @@ static id hook_txCacheService(id self, SEL _cmd, id errHandler) {
 
 static id hook_subCacheService(id self, SEL _cmd, id errHandler) {
     id proxy = orig_subCacheService ? orig_subCacheService(self, _cmd, errHandler) : nil;
+    ensure_xpc_proxy_hooked(proxy);
+    return proxy;
+}
+
+static id hook_appTxCacheService(id self, SEL _cmd, id errHandler) {
+    id proxy = orig_appTxCacheService ? orig_appTxCacheService(self, _cmd, errHandler) : nil;
     ensure_xpc_proxy_hooked(proxy);
     return proxy;
 }
@@ -488,6 +548,8 @@ void sn_sk2_install_hooks(void) {
                             (IMP)hook_txCacheService, (IMP *)&orig_txCacheService);
         sn_swizzle_instance(brk, sel_registerName("subscriptionStatusCacheServiceWithErrorHandler:"),
                             (IMP)hook_subCacheService, (IMP *)&orig_subCacheService);
+        sn_swizzle_instance(brk, sel_registerName("appTransactionCacheServiceWithErrorHandler:"),
+                            (IMP)hook_appTxCacheService, (IMP *)&orig_appTxCacheService);
     }
 
     Class cb = objc_getClass("SKClientBroker");
@@ -511,6 +573,7 @@ void sn_sk2_install_hooks(void) {
                 break;
             }
         }
+#ifndef VSP_JAILED
         void *ek = dlopen("/var/jb/usr/lib/libellekit.dylib", RTLD_LAZY);
         void (*hookfn)(void *, void *, void **) = ek ? (void (*)(void *, void *, void **))dlsym(ek, "MSHookFunction") : NULL;
         if (hookfn) {
@@ -522,6 +585,7 @@ void sn_sk2_install_hooks(void) {
             if (s2) hookfn(s2, (void *)hook_os_log_error_impl, (void **)&orig_os_log_error_impl);
             if (s3) hookfn(s3, (void *)hook_swift_allocError, (void **)&orig_swift_allocError);
         }
+#endif
         sn_swizzle_instance([NSError class], sel_registerName("initWithDomain:code:userInfo:"),
                             (IMP)hook_nserror_init, (IMP *)&orig_nserror_init);
     }
